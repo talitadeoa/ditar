@@ -28,8 +28,9 @@ Validado nesta maquina (**MacBook Air Intel i5-8210Y, 2 nucleos, macOS 14.8.9**)
 - **duas teclas simultaneas**, cada uma com o seu modo, nos dois sentidos
 - cancelamento do `hold` quando outra tecla aparece (`Option+e` para acento
   continua funcionando)
-- **`fn` em toggle testado e funcionando**: `ditar ouvindo: option_right hold ·
-  fn toggle`, com os dois disparando na mesma sessao
+- **`option_left` em toggle testado e funcionando**: `ditar ouvindo:
+  option_right hold · option_left toggle`, com as duas teclas disparando na
+  mesma sessao (e o cancelamento do hold quando outra tecla aparece)
 
 ## Decisoes ja tomadas (nao reabrir sem dado novo)
 
@@ -38,11 +39,12 @@ Validado nesta maquina (**MacBook Air Intel i5-8210Y, 2 nucleos, macOS 14.8.9**)
    acidente.
 2. **Segunda tecla em `toggle`**: `key2`/`mode2` no config, com
    `--key2`/`--no-key2`/`--hold`/`--toggle` na CLI.
-3. **F13 nao serve para esta maquina.** O teclado interno do MacBook Air nao
-   tem F13 fisica; a tecla funciona (keycode 105, com flag `SecondaryFn`) mas
-   so com teclado externo. **Recomendacao: trocar o padrao para `fn`**, ja
-   testado. Alternativas: `f8` ou desligar (`key2 = ""`).
-   *Pendente de confirmacao da usuaria* — ela pode ter teclado externo.
+3. **Segunda tecla padrao = `option_left` em toggle** (decidido pela usuaria).
+   Antes era `f13`, mas o teclado interno do MacBook Air nao tem F13 fisica (a
+   tecla funciona: keycode 105 com flag `SecondaryFn`, so em teclado externo).
+   A Option esquerda faz o ditado longo sem segurar nada e nao briga com a
+   direita: acento (`Option+e`) sai com a mao direita, entao nao dispara.
+   Em teclado externo, `f13`/`f14` continuam melhores (nao sao modificador).
 4. **Modelo `ggml-base-q5_1`** por padrao. Comparacao medida nesta maquina
    (frases de 3-6 s): base 1,5-4 s e acertou 4/4; `small-q5_1` 3,7-5,7 s e
    acertou 2/4 (escreveu "pan ou integral" em vez de "pão integral"). Falta
@@ -52,12 +54,7 @@ Validado nesta maquina (**MacBook Air Intel i5-8210Y, 2 nucleos, macOS 14.8.9**)
 
 ## O que falta (em ordem)
 
-1. **Trocar o padrao para `fn`** (ou confirmar teclado externo e manter F13):
-   - `src/config.rs`: `key2: "f13"` -> `"fn"` no `Default`
-   - `src/config.rs::write_example` (texto do `ditar --setup`)
-   - `README.md` e a ajuda de `src/main.rs` se citarem F13
-   - `~/.config/ditar/config.toml` da maquina (ja existe, editado a mao)
-2. **Instalar e validar no uso real** — ninguem ainda usou com o teclado de
+1. **Instalar e validar no uso real** — ninguem ainda usou com o teclado de
    verdade:
    - `sudo install -m 755 target/release/ditar /usr/local/bin/ditar`
    - rodar `/usr/local/bin/ditar -v` **pelo Terminal** uma vez (o prompt de
@@ -70,10 +67,10 @@ Validado nesta maquina (**MacBook Air Intel i5-8210Y, 2 nucleos, macOS 14.8.9**)
      faz o binario subir no login e reiniciar se cair (`KeepAlive` +
      `ThrottleInterval` de 10 s). Sem ele, o ditar so roda enquanto o Terminal
      estiver aberto.
-3. **Teste com fala real**: gravar 10 frases da usuaria e comparar
+2. **Teste com fala real**: gravar 10 frases da usuaria e comparar
    `base-q5_1` vs `small-q5_1` as cegas; so entao rever o modelo padrao.
-4. **Limpeza**: `som.rs` toca via `afplay` (um processo por bipe) — funciona,
-   mas avaliar; README precisa citar `fn` como padrao depois do item 1.
+3. **Limpeza**: `som.rs` toca via `afplay` (um processo por bipe) — funciona,
+   mas avaliar.
 
 ## Arquitetura (mapa rapido)
 
@@ -111,9 +108,11 @@ Validado nesta maquina (**MacBook Air Intel i5-8210Y, 2 nucleos, macOS 14.8.9**)
   `gravando` e a comparacao `alvo == gravando` absorvem.
 - **Permissao do macOS e por caminho de binario** — mover o executavel pede
   concessao de novo (`tccutil reset Accessiblity` limpa a entrada velha).
-- **`fn` funciona como tecla de atalho** mesmo sendo modificador: chega em
-  `FlagsChanged` com keycode 63 e flag `CGEventFlagSecondaryFn`; em `toggle`,
-  so o evento de apertar conta.
+- **Modificador em `toggle`**: chegada em `FlagsChanged` (keycode 58 para
+  Option esquerda, 61 para a direita) e o *soltar* nao conta; so o apertar
+  abre/fecha. Uma tecla do par apertada com a captura aberta nao pode deixar
+  `gravando` preso — em `hold` ela inicia a propria sessao, em `toggle` fica
+  esperando a sessao atual fechar.
 
 ## Comandos
 
@@ -127,7 +126,7 @@ cd ~/Projects/ditar
 DITAR_FAKE_MIC=/tmp/f2.wav ./target/release/ditar --no-sound -v &
 ./target/release/examples/fake_key f13 1.5          # toggle (2 toques)
 ./target/release/examples/fake_key option_right 1.5 # hold (segura)
-./target/release/examples/fake_key fn 1.5 toggle    # modificador em toggle
+./target/release/examples/fake_key option_left 1.5 toggle  # modificador em toggle
 ./target/release/examples/fake_key 14               # "outra tecla" (keycode cru)
 
 # audio de teste:

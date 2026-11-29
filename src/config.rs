@@ -34,9 +34,15 @@ pub struct Config {
     /// Tecla principal (padrao `option_right`) e o modo dela.
     pub key: String,
     pub mode: Mode,
-    /// Segunda tecla, com modo proprio. Vazio = desligada. O padrao liga o
-    /// F13 em toggle: F13 nao e modificador, entao serve para ditados longos
-    /// sem atrapalhar acento (`Option+e`) nem atalho de app.
+    /// Segunda tecla, com modo proprio. Vazio = desligada.
+    ///
+    /// O padrao e `option_left` em toggle: a mao esquerda segura o ritmo do
+    /// ditado longo (aperta uma vez, fala, aperta de novo) enquanto o
+    /// `option_right` continua sendo o modificador de acento/atalho (`Option+e`
+    /// e digitado com a direita, entao nao dispara o ditado).
+    ///
+    /// Em teclado externo com F13/F14, elas sao a melhor escolha: nao sao
+    /// modificador nenhum. O teclado interno do MacBook Air nao as tem.
     pub key2: String,
     pub mode2: Mode,
     pub paste: PasteMode,
@@ -58,7 +64,7 @@ impl Default for Config {
             threads: 4,
             key: "option_right".to_string(),
             mode: Mode::Hold,
-            key2: "f13".to_string(),
+            key2: "option_left".to_string(),
             mode2: Mode::Toggle,
             paste: PasteMode::Clipboard,
             gaia_url: String::new(),
@@ -240,16 +246,18 @@ language  = "pt"
 threads   = 4
 
 # Tecla principal: option_right | option_left | cmd_right | ctrl_right | fn |
-#                  f5 | f6 | f8 | f13 | f14
+#                  f5 | f6 | f8 | fn | f13 | f14
 key       = "option_right"
 # hold = segura enquanto fala (padrao); toggle = aperta para comecar/parar
 mode      = "hold"
 
 # Segunda tecla, com modo proprio. As duas funcionam ao mesmo tempo.
-# F13 em toggle e o par natural do Option em hold: F13 nao e modificador,
-# entao serve para ditado longo sem quebrar Option+e (acento) nem atalhos.
+# `option_left` em toggle: aperta uma vez, fala, aperta de novo para parar.
+# A Option DIREITA continua sendo o modificador (Option+e para acento sai com a
+# mao direita, entao nao dispara o ditado). Em teclado externo, F13/F14 sao
+# melhores: nao sao modificador nenhum.
 # Deixe key2 = "" para desligar.
-key2      = "f13"
+key2      = "option_left"
 mode2     = "toggle"
 
 # clipboard = copia e cola (padrao); type = digita; none = nao entrega

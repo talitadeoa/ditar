@@ -294,9 +294,10 @@ pub fn run(cfg: Config, motor: whisper::Shared) -> Result<(), String> {
                 // nao estava gravando nao e um comando).
                 apertada
             } else if ativa != atalho.tecla.keycode() {
-                // Outra tecla do par foi apertada no meio: nao mexe na sessao
-                // que ja esta rodando (a tecla dela e quem manda).
-                true
+                // Outra tecla do par apertada com a captura aberta. Em `hold`
+                // isso e bug/corrida e nao pode travar a sessao; em `toggle`
+                // abre uma segunda sessao so depois que a primeira fechar.
+                atalho.modo == Mode::Hold
             } else {
                 match atalho.modo {
                     // `hold`: continua enquanto a tecla estiver apertada.

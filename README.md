@@ -54,7 +54,7 @@ ditar --once               # grava 3 s e transcreve (testa microfone)
 ditar --file fala.wav      # transcreve um WAV (testa o modelo)
 ditar --type               # digita o texto em vez de colar
 ditar --no-paste           # só imprime (não entrega em app nenhum)
-ditar --key f13            # troca a tecla
+ditar --key f13 --toggle   # troca a primeira tecla
 ```
 
 Debug de cada camada, sem microfone e sem teclado:
@@ -77,7 +77,7 @@ threads   = 4
 # Duas teclas, cada uma com o seu modo. As duas funcionam ao mesmo tempo.
 key       = "option_right"   # padrao
 mode      = "hold"           # hold = segura enquanto fala
-key2      = "f13"            # padrao ("" desliga)
+key2      = "option_left"    # padrao ("" desliga)
 mode2     = "toggle"         # toggle = aperta para comecar/parar
 
 paste     = "clipboard"    # clipboard | type | none
@@ -86,12 +86,15 @@ gaia_url  = ""             # opcional: manda o texto também para o gaia serve
 gaia_token = ""
 ```
 
-O par padrão é `Option direita` em **hold** + `F13` em **toggle**: a Option
-segue sendo modificador (com `hold`, outra tecla durante a captura cancela —
-então `Option+e` para acento continua funcionando), e a F13 serve para ditados
-longos sem segurar nada. **Nota:** o teclado interno do MacBook Air não tem F13;
-essa tecla só existe em teclado externo. Sem um, use `key2 = "fn"` ou
-`key2 = ""`.
+O par padrão é `Option direita` em **hold** + `Option esquerda` em **toggle**:
+a direita é a tecla de frases curtas (segura, fala, solta) e continua servindo
+de modificador — com `hold`, outra tecla durante a captura cancela, então
+`Option+e` para acento continua funcionando. A esquerda é a tecla de ditado
+longo (aperta uma vez, fala, aperta de novo). Como o acento é digitado com a
+direita, as duas não brigam.
+
+Em teclado externo, `f13`/`f14` são melhores que a Option esquerda: não são
+modificador nenhum. O teclado interno do MacBook Air não tem essas teclas.
 
 ## Modelo: o que coube neste Mac
 

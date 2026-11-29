@@ -228,7 +228,7 @@ fn uso() {
          --key option_right|option_left|cmd_right|ctrl_right|fn|f5|f6|f8|f13|f14\n  \
          --toggle         key em toggle (aperta para comecar/parar)\n  \
          --hold           key em hold (segura para falar) — padrao\n  \
-         --key2 TECLA     segunda tecla (padrao: f13 em toggle)\n  \
+         --key2 TECLA     segunda tecla (padrao: option_left em toggle)\n  \
          --no-key2        desliga a segunda tecla\n  \
          --type           digita o texto em vez de colar\n  \
          --clipboard      cola via clipboard (padrao)\n  \
