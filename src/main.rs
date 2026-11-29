@@ -207,11 +207,13 @@ fn uso() {
          Opcoes:\n  \
          --model PATH     modelo ggml (padrao: ~/.local/share/ditar/models/ggml-base-q5_1.bin)\n  \
          --language pt    idioma (padrao: pt)\n  \
-         --key option_right|option_left|cmd_right|ctrl_right|f5\n  \
+         --key option_right|option_left|cmd_right|ctrl_right|fn|f5|f13\n  \
          --toggle         aperta para comecar/parar (padrao: segurar)\n  \
          --type           digita o texto em vez de colar\n  \
          --clipboard      cola via clipboard (padrao)\n  \
          --no-paste       nao entrega nada (so imprime)\n  \
+         --no-sound       sem bipes de inicio/fim\n  \
+         --audio-ctx N    frames do encoder (padrao: calculado do audio)\n  \
          -v, --verbose    mostra o que esta acontecendo\n",
         env!("CARGO_PKG_VERSION")
     );
