@@ -73,13 +73,25 @@ DITAR_FAKE_MIC=/tmp/fala.wav ditar -v          # atalho inteiro, áudio de arqui
 model     = "~/.local/share/ditar/models/ggml-base-q5_1.bin"
 language  = "pt"
 threads   = 4
-key       = "option_right"
-mode      = "hold"         # hold | toggle
+
+# Duas teclas, cada uma com o seu modo. As duas funcionam ao mesmo tempo.
+key       = "option_right"   # padrao
+mode      = "hold"           # hold = segura enquanto fala
+key2      = "f13"            # padrao ("" desliga)
+mode2     = "toggle"         # toggle = aperta para comecar/parar
+
 paste     = "clipboard"    # clipboard | type | none
 sound     = true           # bipes de início/fim
 gaia_url  = ""             # opcional: manda o texto também para o gaia serve
 gaia_token = ""
 ```
+
+O par padrão é `Option direita` em **hold** + `F13` em **toggle**: a Option
+segue sendo modificador (com `hold`, outra tecla durante a captura cancela —
+então `Option+e` para acento continua funcionando), e a F13 serve para ditados
+longos sem segurar nada. **Nota:** o teclado interno do MacBook Air não tem F13;
+essa tecla só existe em teclado externo. Sem um, use `key2 = "fn"` ou
+`key2 = ""`.
 
 ## Modelo: o que coube neste Mac
 
