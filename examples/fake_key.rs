@@ -13,6 +13,8 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let nome = args.next().unwrap_or_else(|| "f13".into());
     let valor: f64 = args.next().and_then(|v| v.parse().ok()).unwrap_or(0.2);
+    // "toggle" = dois toques curtos (para modificador em modo toggle).
+    let dois_toques = args.next().as_deref() == Some("toggle");
     // Numero (ex.: "14") = keycode cru, para simular "outra tecla".
     if let Ok(cru) = nome.parse::<u16>() {
         let fonte = CGEventSource::new(CGEventSourceStateID::Private).unwrap();
@@ -40,10 +42,14 @@ fn main() {
     };
     let fonte = CGEventSource::new(CGEventSourceStateID::Private).unwrap();
 
-    if modificador {
-        // hold: aperta, espera `valor` segundos, solta. Com "toggle" no nome
-        // (ex.: "fn:2" nao existe; use o 2o argumento negativo) nada muda —
-        // para simular toggle de modificador use dois toques com `2` na frente.
+    if modificador && dois_toques {
+        // toggle com modificador: dois toques curtos, `valor` de pausa no meio.
+        tocar(&fonte, keycode, bandeira);
+        std::thread::sleep(Duration::from_secs_f64(valor));
+        tocar(&fonte, keycode, bandeira);
+        println!("fake_key: {nome} tocada 2x com {valor}s entre elas");
+    } else if modificador {
+        // hold: aperta, espera `valor` segundos, solta.
         enviar(&fonte, keycode, bandeira, true);
         std::thread::sleep(Duration::from_secs_f64(valor));
         enviar(&fonte, keycode, bandeira, false);
@@ -59,6 +65,14 @@ fn main() {
         enviar(&fonte, keycode, bandeira, false);
         println!("fake_key: {nome} apertada 2x com {valor}s entre elas");
     }
+}
+
+/// Um toque completo (aperta e solta), para o modo toggle.
+fn tocar(fonte: &CGEventSource, keycode: u16, bandeira: Option<CGEventFlags>) {
+    enviar(fonte, keycode, bandeira, true);
+    std::thread::sleep(Duration::from_millis(120));
+    enviar(fonte, keycode, bandeira, false);
+    std::thread::sleep(Duration::from_millis(120));
 }
 
 fn enviar(fonte: &CGEventSource, keycode: u16, bandeira: Option<CGEventFlags>, apertada: bool) {
