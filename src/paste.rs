@@ -15,6 +15,18 @@ use crate::config::PasteMode;
 
 const TECLA_V: u16 = KeyCode::ANSI_V;
 
+/// `kCGEventSourceUserData` no `CGEventField`.
+const CAMPO_USER_DATA: u32 = 42;
+
+/// Marca nos eventos que NOS postamos (Cmd+V, digitacao). O event tap do
+/// daemon ignora o que leva esta marca: sem isso, o proprio `Cmd+V` da colagem
+/// seria visto como "outra tecla" e poderia cancelar uma captura em andamento.
+pub const MARCA_DITAR: i64 = 0x0D17_A200;
+
+fn marcar(evento: &CGEvent) {
+    evento.set_integer_value_field(CAMPO_USER_DATA, MARCA_DITAR);
+}
+
 pub fn deliver(texto: &str, modo: PasteMode) -> Result<(), String> {
     if texto.is_empty() {
         return Ok(());
@@ -47,9 +59,11 @@ fn digitar(texto: &str) -> Result<(), String> {
         let down = CGEvent::new_keyboard_event(source.clone(), 0, true)
             .map_err(|_| "falha ao criar evento de teclado".to_string())?;
         down.set_string(pedaco);
+        marcar(&down);
         down.post(CGEventTapLocation::HID);
         let up = CGEvent::new_keyboard_event(source.clone(), 0, false)
             .map_err(|_| "falha ao criar evento de teclado".to_string())?;
+        marcar(&up);
         up.post(CGEventTapLocation::HID);
         // Sem pausa, apps que fazem debounce de composicao perdem caracteres.
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -70,10 +84,12 @@ fn colar(texto: &str) -> Result<(), String> {
     let v_down = CGEvent::new_keyboard_event(fonte.clone(), TECLA_V, true)
         .map_err(|_| "falha ao criar evento de teclado".to_string())?;
     v_down.set_flags(CGEventFlags::CGEventFlagCommand);
+    marcar(&v_down);
     v_down.post(CGEventTapLocation::HID);
     let v_up = CGEvent::new_keyboard_event(fonte, TECLA_V, false)
         .map_err(|_| "falha ao criar evento de teclado".to_string())?;
     v_up.set_flags(CGEventFlags::CGEventFlagCommand);
+    marcar(&v_up);
     v_up.post(CGEventTapLocation::HID);
     std::thread::sleep(std::time::Duration::from_millis(400));
     if let Some(anterior) = anterior {

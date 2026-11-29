@@ -31,10 +31,14 @@ pub struct Config {
     pub model: PathBuf,
     pub language: String,
     pub threads: i32,
-    /// Tecla: `option_right` (padrao), `option_left`, `cmd_right`, `ctrl_right`
-    /// ou `f5`.
+    /// Tecla principal (padrao `option_right`) e o modo dela.
     pub key: String,
     pub mode: Mode,
+    /// Segunda tecla, com modo proprio. Vazio = desligada. O padrao liga o
+    /// F13 em toggle: F13 nao e modificador, entao serve para ditados longos
+    /// sem atrapalhar acento (`Option+e`) nem atalho de app.
+    pub key2: String,
+    pub mode2: Mode,
     pub paste: PasteMode,
     /// Se definido, o texto tambem vai para `POST /turn` do `gaia serve`.
     pub gaia_url: String,
@@ -54,6 +58,8 @@ impl Default for Config {
             threads: 4,
             key: "option_right".to_string(),
             mode: Mode::Hold,
+            key2: "f13".to_string(),
+            mode2: Mode::Toggle,
             paste: PasteMode::Clipboard,
             gaia_url: String::new(),
             gaia_token: String::new(),
@@ -133,9 +139,20 @@ impl Config {
             cfg.key = v;
         }
         if let Some(v) = get("mode").or_else(|| get("modo")) {
-            cfg.mode = match v.as_str() {
-                "toggle" => Mode::Toggle,
-                _ => Mode::Hold,
+            cfg.mode = ler_modo(&v);
+        }
+        // `key2` vazia no TOML desliga a segunda tecla de proposito.
+        if let Some(v) = get("key2").or_else(|| get("tecla2")) {
+            cfg.key2 = v;
+        }
+        if let Some(v) = get("mode2").or_else(|| get("modo2")) {
+            cfg.mode2 = ler_modo(&v);
+        } else if valores.contains_key("key2") && !cfg.key2.trim().is_empty() {
+            // `key2` definida sem `mode2`: tecla comum nao tem "soltar" util,
+            // entao o padrao dela e toggle; modificador segue hold.
+            cfg.mode2 = match cfg.key2.as_str() {
+                "option_right" | "option_left" | "cmd_right" | "ctrl_right" | "fn" => Mode::Hold,
+                _ => Mode::Toggle,
             };
         }
         if let Some(v) = get("paste") {
@@ -158,6 +175,31 @@ impl Config {
             cfg.verbose = v == "true" || v == "1";
         }
         cfg
+    }
+
+    /// Nome da tecla a partir do keycode (para a linha de status do daemon).
+    pub fn key_para(&self, keycode: u16) -> Option<&'static str> {
+        let nome = match keycode {
+            0x3D => "option_right",
+            0x3A => "option_left",
+            0x36 => "cmd_right",
+            0x3E => "ctrl_right",
+            0x3F => "fn",
+            0x60 => "f5",
+            0x61 => "f6",
+            0x64 => "f8",
+            0x69 => "f13",
+            0x6B => "f14",
+            _ => return None,
+        };
+        Some(nome)
+    }
+}
+
+fn ler_modo(valor: &str) -> Mode {
+    match valor.trim() {
+        "toggle" => Mode::Toggle,
+        _ => Mode::Hold,
     }
 }
 
@@ -197,10 +239,19 @@ model     = "{}"
 language  = "pt"
 threads   = 4
 
-# option_right | option_left | cmd_right | ctrl_right | f5
+# Tecla principal: option_right | option_left | cmd_right | ctrl_right | fn |
+#                  f5 | f6 | f8 | f13 | f14
 key       = "option_right"
-# hold = segura enquanto fala; toggle = aperta para comecar/parar
+# hold = segura enquanto fala (padrao); toggle = aperta para comecar/parar
 mode      = "hold"
+
+# Segunda tecla, com modo proprio. As duas funcionam ao mesmo tempo.
+# F13 em toggle e o par natural do Option em hold: F13 nao e modificador,
+# entao serve para ditado longo sem quebrar Option+e (acento) nem atalhos.
+# Deixe key2 = "" para desligar.
+key2      = "f13"
+mode2     = "toggle"
+
 # clipboard = copia e cola (padrao); type = digita; none = nao entrega
 paste     = "clipboard"
 

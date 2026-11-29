@@ -80,6 +80,24 @@ fn main() {
             }
             "--no-sound" => cfg.sound = false,
             "--toggle" => cfg.mode = config::Mode::Toggle,
+            "--hold" => cfg.mode = config::Mode::Hold,
+            "--key2" => {
+                let Some(valor) = args.get(i + 1) else {
+                    eprintln!("ditar: --key2 precisa de uma tecla");
+                    std::process::exit(2);
+                };
+                cfg.key2 = valor.clone();
+                cfg.mode2 = if matches!(
+                    valor.as_str(),
+                    "option_right" | "option_left" | "cmd_right" | "ctrl_right" | "fn"
+                ) {
+                    config::Mode::Hold
+                } else {
+                    config::Mode::Toggle
+                };
+                i += 1;
+            }
+            "--no-key2" => cfg.key2 = String::new(),
             "--type" => cfg.paste = PasteMode::Type,
             "--clipboard" => cfg.paste = PasteMode::Clipboard,
             "--no-paste" => cfg.paste = PasteMode::None,
@@ -207,8 +225,11 @@ fn uso() {
          Opcoes:\n  \
          --model PATH     modelo ggml (padrao: ~/.local/share/ditar/models/ggml-base-q5_1.bin)\n  \
          --language pt    idioma (padrao: pt)\n  \
-         --key option_right|option_left|cmd_right|ctrl_right|fn|f5|f13\n  \
-         --toggle         aperta para comecar/parar (padrao: segurar)\n  \
+         --key option_right|option_left|cmd_right|ctrl_right|fn|f5|f6|f8|f13|f14\n  \
+         --toggle         key em toggle (aperta para comecar/parar)\n  \
+         --hold           key em hold (segura para falar) — padrao\n  \
+         --key2 TECLA     segunda tecla (padrao: f13 em toggle)\n  \
+         --no-key2        desliga a segunda tecla\n  \
          --type           digita o texto em vez de colar\n  \
          --clipboard      cola via clipboard (padrao)\n  \
          --no-paste       nao entrega nada (so imprime)\n  \

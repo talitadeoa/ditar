@@ -17,4 +17,3 @@ pub fn tocar(nome: &str) {
         .arg("0.15")
         .spawn();
 }
-

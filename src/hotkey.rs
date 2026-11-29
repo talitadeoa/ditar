@@ -1,18 +1,23 @@
-//! Atalho global via `CGEventTap` (flagsChanged, sem tecla extra no caminho).
+//! Atalho global via `CGEventTap` (flagsChanged/teclas comuns).
 //!
-//! Modo `hold`: apertar a tecla comeca a gravar, soltar transcreve.
-//! Modo `toggle`: cada apertar troca o estado.
+//! Cada tecla tem o seu modo, e as duas convivem:
 //!
-//! Regra que evita o pior efeito colateral (so no modo `hold`): se outra tecla
-//! for pressionada durante a captura, a sessao e **cancelada**. Assim a Option
-//! direita continua servindo como modificador (Option+letra para acento ou
-//! atalho) e nunca cola um ditado pela metade.
+//! * `option_right` em **hold** (padrao) — segura enquanto fala, solta e
+//!   transcreve. Soltar a tecla e o fim natural da captura.
+//! * `f13` em **toggle** — aperta para comecar, aperta de novo para parar.
+//!   F13 nao e modificador, entao nao atrapalha acento nem atalho.
+//!
+//! Usar a Option direita como modificador continua funcionando: se outra tecla
+//! for pressionada durante uma captura iniciada em modo `hold`, a sessao e
+//! **cancelada**. No modo `toggle` nao se cancela (o ditado pode ser longo e a
+//! pessoa pode digitar/corrigir no meio), mas tambem nao ha risco de acidente:
+//! F13 nao faz parte de combinacao nenhuma.
 //!
 //! O callback roda no runloop principal: ele so mexe em estado e joga o
 //! trabalho pesado (fechar microfone, transcrever, colar) para uma thread.
 //! Bloquear o runloop aqui faz o macOS desativar o tap por timeout.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -30,6 +35,8 @@ use crate::whisper;
 
 /// `kCGEventKeyCode` no `CGEventField`.
 const CAMPO_KEYCODE: u32 = 9;
+/// `kCGEventSourceUserData` no `CGEventField`.
+const CAMPO_USER_DATA: u32 = 42;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
@@ -49,9 +56,27 @@ type Sessao = Arc<Mutex<Option<audio::Recorder>>>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tecla {
     /// Modificador: chega em `FlagsChanged`.
-    Modificador { keycode: u16, bandeira: CGEventFlags },
+    Modificador {
+        keycode: u16,
+        bandeira: CGEventFlags,
+    },
     /// Tecla comum: chega em `KeyDown`/`KeyUp`.
     Comum(u16),
+}
+
+impl Tecla {
+    fn keycode(&self) -> u16 {
+        match self {
+            Tecla::Modificador { keycode, .. } => *keycode,
+            Tecla::Comum(keycode) => *keycode,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Atalho {
+    tecla: Tecla,
+    modo: Mode,
 }
 
 fn resolver(nome: &str) -> Result<Tecla, String> {
@@ -78,12 +103,14 @@ fn resolver(nome: &str) -> Result<Tecla, String> {
         },
         "f5" => Tecla::Comum(0x60),
         "f6" => Tecla::Comum(0x61),
+        "f8" => Tecla::Comum(0x64),
         "f13" => Tecla::Comum(0x69),
         "f14" => Tecla::Comum(0x6B),
+        "" => return Err("tecla vazia".to_string()),
         outro => {
             return Err(format!(
                 "tecla desconhecida no config: {outro} \
-                 (use option_right, option_left, cmd_right, ctrl_right, fn, f5, f6, f13 ou f14)"
+                 (use option_right, option_left, cmd_right, ctrl_right, fn, f5, f6, f8, f13 ou f14)"
             ))
         }
     };
@@ -93,8 +120,10 @@ fn resolver(nome: &str) -> Result<Tecla, String> {
 struct Estado {
     sessao: Sessao,
     gravando: Arc<AtomicBool>,
-    /// Outra tecla foi pressionada durante a captura: descartar no final.
+    /// Outra tecla foi pressionada durante uma captura `hold`: descartar.
     cancelada: Arc<AtomicBool>,
+    /// Keycode do atalho que abriu a captura atual (0 = nenhum).
+    ativa: Arc<AtomicU16>,
 }
 
 impl Estado {
@@ -103,6 +132,7 @@ impl Estado {
             sessao: Arc::new(Mutex::new(None)),
             gravando: Arc::new(AtomicBool::new(false)),
             cancelada: Arc::new(AtomicBool::new(false)),
+            ativa: Arc::new(AtomicU16::new(0)),
         }
     }
 
@@ -111,17 +141,24 @@ impl Estado {
             sessao: self.sessao.clone(),
             gravando: self.gravando.clone(),
             cancelada: self.cancelada.clone(),
+            ativa: self.ativa.clone(),
         }
     }
 
-    fn iniciar(&self, cfg: &Config) -> Result<(), String> {
+    fn iniciar(&self, cfg: &Config, atalho: Atalho) -> Result<(), String> {
         match audio::Recorder::start() {
             Ok(rec) => {
                 if cfg.verbose {
-                    println!("ditar: gravando ({} Hz)", rec.sample_rate());
+                    println!(
+                        "ditar: gravando ({} Hz) via {} em {:?}",
+                        rec.sample_rate(),
+                        cfg.key_para(atalho.tecla.keycode()).unwrap_or("?"),
+                        atalho.modo
+                    );
                 }
                 *self.sessao.lock().unwrap() = Some(rec);
                 self.cancelada.store(false, Ordering::SeqCst);
+                self.ativa.store(atalho.tecla.keycode(), Ordering::SeqCst);
                 self.gravando.store(true, Ordering::SeqCst);
                 if cfg.sound {
                     crate::som::tocar("Tink");
@@ -130,6 +167,7 @@ impl Estado {
             }
             Err(e) => {
                 self.gravando.store(false, Ordering::SeqCst);
+                self.ativa.store(0, Ordering::SeqCst);
                 Err(e.0)
             }
         }
@@ -137,12 +175,34 @@ impl Estado {
 }
 
 pub fn run(cfg: Config, motor: whisper::Shared) -> Result<(), String> {
-    let tecla = resolver(&cfg.key)?;
+    let mut atalhos: Vec<Atalho> = Vec::new();
+    atalhos.push(Atalho {
+        tecla: resolver(&cfg.key)?,
+        modo: cfg.mode,
+    });
+    if !cfg.key2.trim().is_empty() {
+        let tecla2 = resolver(&cfg.key2)?;
+        // Duas entradas para a mesma tecla so confundiriam: a segunda vence.
+        if atalhos
+            .iter()
+            .any(|a| a.tecla.keycode() == tecla2.keycode())
+        {
+            eprintln!("ditar: key2 igual a key; ignorando key2");
+        } else {
+            atalhos.push(Atalho {
+                tecla: tecla2,
+                modo: cfg.mode2,
+            });
+        }
+    }
+    let atalhos = Arc::new(atalhos);
+
     let estado = Estado::novo();
     let cfg = Arc::new(cfg);
     let porta = Arc::new(AtomicUsize::new(0));
 
     let estado_cb = estado.clonar();
+    let atalhos_cb = atalhos.clone();
     let cfg_cb = cfg.clone();
     let motor_cb = motor.clone();
     let porta_cb = porta.clone();
@@ -170,56 +230,96 @@ pub fn run(cfg: Config, motor: whisper::Shared) -> Result<(), String> {
                 }
                 return CallbackResult::Keep;
             }
+            // Evento postado pelo proprio ditar (Cmd+V da colagem, digitacao):
+            // nao e o usuario, ignora.
+            if evento.get_integer_value_field(CAMPO_USER_DATA) == paste::MARCA_DITAR {
+                return CallbackResult::Keep;
+            }
             let kc = evento.get_integer_value_field(CAMPO_KEYCODE) as u16;
-            let apertada = match (tecla, tipo) {
-                (Tecla::Modificador { keycode, bandeira }, CGEventType::FlagsChanged) => {
-                    if kc == keycode {
-                        Some(evento.get_flags().contains(bandeira))
-                    } else {
-                        None
+            let gravando = estado_cb.gravando.load(Ordering::SeqCst);
+
+            // 1) O evento e de algum atalho configurado?
+            let mut casou: Option<(Atalho, bool)> = None;
+            for atalho in atalhos_cb.iter() {
+                let apertada = match (atalho.tecla, tipo) {
+                    (Tecla::Modificador { keycode, bandeira }, CGEventType::FlagsChanged) => {
+                        if kc == keycode {
+                            Some(evento.get_flags().contains(bandeira))
+                        } else {
+                            None
+                        }
                     }
+                    (Tecla::Comum(keycode), CGEventType::KeyDown) => {
+                        (kc == keycode).then_some(true)
+                    }
+                    // Toggle so reage ao apertar: soltar nao interessa.
+                    (Tecla::Comum(keycode), CGEventType::KeyUp) => {
+                        if kc == keycode && atalho.modo == Mode::Hold {
+                            Some(false)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(apertada) = apertada {
+                    casou = Some((*atalho, apertada));
+                    break;
                 }
-                (Tecla::Comum(keycode), CGEventType::KeyDown) => (kc == keycode).then_some(true),
-                (Tecla::Comum(keycode), CGEventType::KeyUp) => (kc == keycode).then_some(false),
-                _ => {
-                    // Outra tecla com a captura aberta: e o modificador sendo
-                    // usado como modificador (Option+letra). Cancela.
-                    if cfg_cb.mode == Mode::Hold
-                        && tipo as u32 == CGEventType::KeyDown as u32
-                        && estado_cb.gravando.load(Ordering::SeqCst)
-                    {
+            }
+
+            let Some((atalho, apertada)) = casou else {
+                // 2) Nao e atalho. Se a captura atual e `hold`, outra tecla
+                // significa que o modificador esta sendo usado como modificador
+                // (Option+letra para acento): cancela e nao cola nada.
+                if gravando && tipo as u32 == CGEventType::KeyDown as u32 {
+                    let ativa = estado_cb.ativa.load(Ordering::SeqCst);
+                    let era_hold = atalhos_cb
+                        .iter()
+                        .any(|a| a.tecla.keycode() == ativa && a.modo == Mode::Hold);
+                    if era_hold {
                         if cfg_cb.verbose {
                             eprintln!("ditar: cancelando (keycode {kc} durante a captura)");
                         }
                         estado_cb.cancelada.store(true, Ordering::SeqCst);
                     }
-                    None
                 }
-            };
-            let Some(apertada) = apertada else {
                 return CallbackResult::Keep;
             };
 
-            let estava = estado_cb.gravando.load(Ordering::SeqCst);
-            if apertada == estava {
-                // `hold`: soltar sem captura, ou apertar quando ja esta
-                // gravando (auto-repeat). `toggle`: soltar nao faz nada.
+            // 3) Este evento deixa a captura ligada ou desligada?
+            let ativa = estado_cb.ativa.load(Ordering::SeqCst);
+            let alvo = if !gravando {
+                // Fechado so abre quando a tecla e apertada (soltar algo que
+                // nao estava gravando nao e um comando).
+                apertada
+            } else if ativa != atalho.tecla.keycode() {
+                // Outra tecla do par foi apertada no meio: nao mexe na sessao
+                // que ja esta rodando (a tecla dela e quem manda).
+                true
+            } else {
+                match atalho.modo {
+                    // `hold`: continua enquanto a tecla estiver apertada.
+                    Mode::Hold => apertada,
+                    // `toggle`: o proximo apertar e o comando de parar.
+                    Mode::Toggle => !apertada,
+                }
+            };
+            if alvo == gravando {
                 return CallbackResult::Keep;
             }
-            // Campo de senha / Terminal com entrada segura: nada e entregue,
-            // entao nem adianta gravar.
-            if !estava && unsafe { IsSecureEventInputEnabled() } {
-                return CallbackResult::Keep;
-            }
-            if !estava {
-                if let Err(e) = estado_cb.iniciar(&cfg_cb) {
-                    eprintln!("ditar: {e}");
+            if alvo {
+                if !unsafe { IsSecureEventInputEnabled() } {
+                    if let Err(e) = estado_cb.iniciar(&cfg_cb, atalho) {
+                        eprintln!("ditar: {e}");
+                    }
                 }
             } else {
                 encerrar(
                     cfg_cb.clone(),
                     estado_cb.gravando.clone(),
                     estado_cb.cancelada.clone(),
+                    estado_cb.ativa.clone(),
                     estado_cb.sessao.clone(),
                     motor_cb.clone(),
                 );
@@ -246,14 +346,21 @@ pub fn run(cfg: Config, motor: whisper::Shared) -> Result<(), String> {
     runloop.add_source(&origem, unsafe { kCFRunLoopCommonModes });
     tap.enable();
 
-    println!(
-        "ditar ouvindo: {} em modo {}",
-        cfg.key,
-        match cfg.mode {
-            Mode::Hold => "hold (segure para falar)",
-            Mode::Toggle => "toggle (aperte para comecar/parar)",
-        }
-    );
+    let descricao = atalhos
+        .iter()
+        .map(|a| {
+            format!(
+                "{} {}",
+                cfg.key_para(a.tecla.keycode()).unwrap_or("?"),
+                match a.modo {
+                    Mode::Hold => "hold (segure para falar)",
+                    Mode::Toggle => "toggle (aperte para comecar/parar)",
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    println!("ditar ouvindo: {descricao}");
     CFRunLoop::run_current();
     drop(tap);
     Ok(())
@@ -264,14 +371,21 @@ fn encerrar(
     cfg: Arc<Config>,
     gravando: Arc<AtomicBool>,
     cancelada: Arc<AtomicBool>,
+    ativa: Arc<AtomicU16>,
     sessao: Sessao,
     motor: whisper::Shared,
 ) {
-    // Troca o estado ANTES de soltar a thread: um segundo press nao deve
+    // Troca o estado ANTES de soltar a thread: uma segunda tecla nao deve
     // encontrar o microfone ainda aberto.
     gravando.store(false, Ordering::SeqCst);
+    ativa.store(0, Ordering::SeqCst);
     let rec = sessao.lock().unwrap().take();
-    let Some(rec) = rec else { return };
+    let Some(rec) = rec else {
+        // Sem microfone (o stream morreu no meio): nao deixa o estado preso em
+        // "gravando", senao o atalho para de responder ate reiniciar.
+        cancelada.store(false, Ordering::SeqCst);
+        return;
+    };
     let descartar = cancelada.swap(false, Ordering::SeqCst);
     if cfg.sound && !descartar {
         crate::som::tocar("Pop");
