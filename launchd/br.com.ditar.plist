@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Agente de usuario que mantem o ditar vivo (e reinicia se cair).
+
+  1. cp launchd/br.com.ditar.plist ~/Library/LaunchAgents/
+  2. edite o caminho do binario abaixo (ou instale em /usr/local/bin/ditar)
+  3. launchctl load -w ~/Library/LaunchAgents/br.com.ditar.plist
+
+  Logs em ~/Library/Logs/ditar.log. Para parar:
+    launchctl unload -w ~/Library/LaunchAgents/br.com.ditar.plist
+
+  IMPORTANTE: a permissao de Microfone/Acessibilidade e dada AO BINARIO, pelo
+  caminho. Se o binario mudar de lugar, o macOS pede de novo. Rode o binario
+  uma vez pelo Terminal depois de instalar para o prompt de Microfone aparecer.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>br.com.ditar</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/ditar</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <!-- Um restart a cada 10 s no maximo: se faltar permissao, nao vira loop. -->
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <key>StandardOutPath</key>
+  <string>/Users/SEU_USUARIO/Library/Logs/ditar.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/SEU_USUARIO/Library/Logs/ditar.log</string>
+
+  <key>ProcessType</key>
+  <string>Interactive</string>
+</dict>
+</plist>
