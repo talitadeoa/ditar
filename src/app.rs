@@ -306,6 +306,25 @@ define_class!(
             self.aplicar(cfg);
         }
 
+        #[unsafe(method(escolherMicrofone:))]
+        fn escolher_microfone(&self, remetente: Option<&AnyObject>) {
+            let Some(valor) = remetente
+                .and_then(|o| o.downcast_ref::<NSMenuItem>())
+                .and_then(|i| i.representedObject())
+            else {
+                return;
+            };
+            let id = valor
+                .downcast_ref::<NSString>()
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let mut cfg = self.ivars().estado.config();
+            // "" = o padrao do sistema, que segue quando o usuario pluga um
+            // headset. Escolher um id fixo congela aquele microfone.
+            cfg.microphone = id.trim().to_string();
+            self.aplicar(cfg);
+        }
+
         #[unsafe(method(escolherEntrega:))]
         fn escolher_entrega(&self, remetente: Option<&AnyObject>) {
             let Some(valor) = remetente
@@ -508,7 +527,56 @@ impl DelegadoMenu {
         item_segunda.setSubmenu(Some(&submenu_segunda));
         menu.addItem(&item_segunda);
 
-        // 3) Entrega
+        // 3) Microfone. A lista e relida aqui: plugar um headset tem que
+        // aparecer sem reiniciar o app, e o item mostra qual esta em uso.
+        let microfones = crate::audio::microfones();
+        let escolhido = cfg.microphone.trim().to_string();
+        let submenu_mic = NSMenu::new(mtm);
+        let padrao_nome = microfones
+            .iter()
+            .find(|m| m.padrao)
+            .map(|m| m.nome.clone())
+            .unwrap_or_else(|| "padrão do sistema".into());
+        let rotulo_padrao = format!("Padrão do sistema ({padrao_nome})");
+        let automatico = item_com_valor(&mtm, &rotulo_padrao, "");
+        automatico.setState(if escolhido.is_empty() {
+            NSControlStateValueOn
+        } else {
+            NSControlStateValueOff
+        });
+        unsafe { automatico.setTarget(Some(self)); };
+        unsafe { automatico.setAction(Some(sel!(escolherMicrofone:))); };
+        submenu_mic.addItem(&automatico);
+        if !microfones.is_empty() {
+            submenu_mic.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+        for mic in &microfones {
+            let entrada = item_com_valor(&mtm, &mic.nome, &mic.id);
+            entrada.setState(if !escolhido.is_empty() && escolhido == mic.id {
+                NSControlStateValueOn
+            } else {
+                NSControlStateValueOff
+            });
+            unsafe { entrada.setTarget(Some(self)); };
+            unsafe { entrada.setAction(Some(sel!(escolherMicrofone:))); };
+            submenu_mic.addItem(&entrada);
+        }
+        // O id guardado sumiu (headset desconectado): fica visivel no menu em
+        // vez de o ditado cair calado no padrao.
+        if !escolhido.is_empty() && !microfones.iter().any(|m| m.id == escolhido) {
+            let sumido = item_com_valor(
+                &mtm,
+                "(microfone escolhido não encontrado — usando o padrão)",
+                &escolhido,
+            );
+            sumido.setEnabled(false);
+            submenu_mic.addItem(&sumido);
+        }
+        let item_mic = item(&mtm, "Microfone", None);
+        item_mic.setSubmenu(Some(&submenu_mic));
+        menu.addItem(&item_mic);
+
+        // 4) Entrega
         let submenu_entrega = NSMenu::new(mtm);
         for (rotulo, valor) in [
             ("Colar (clipboard)", "clipboard"),
@@ -548,7 +616,7 @@ impl DelegadoMenu {
 
         menu.addItem(&NSMenuItem::separatorItem(mtm));
 
-        // 4) Permissões (o que falta, e o painel certo)
+        // 5) Permissões (o que falta, e o painel certo)
         for (nome, ok, painel) in permissoes.linhas() {
             let entrada = item(&mtm, &crate::permissoes::linha(nome, ok), None);
             match painel {
@@ -568,7 +636,7 @@ impl DelegadoMenu {
             menu.addItem(&pedir);
         }
 
-        // 5) Sistema
+        // 6) Sistema
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let login = item(
             &mtm,

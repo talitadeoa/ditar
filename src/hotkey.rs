@@ -151,12 +151,12 @@ impl Estado {
     }
 
     fn iniciar(&self, cfg: &Config, atalho: Atalho) -> Result<(), String> {
-        match audio::Recorder::start() {
+        match audio::Recorder::start(&cfg.microphone) {
             Ok(rec) => {
                 if cfg.verbose {
                     println!(
-                        "ditar: gravando ({} Hz) via {} em {:?}",
-                        rec.sample_rate(),
+                        "ditar: gravando via {} — {} em {:?}",
+                        rec.descricao(),
                         cfg.key_para(atalho.tecla.keycode()).unwrap_or("?"),
                         atalho.modo
                     );

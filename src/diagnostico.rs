@@ -148,9 +148,26 @@ pub fn verificar(cfg: &Config) -> Vec<Item> {
 
     // 3) permissões — só preflight, sem acender o microfone a cada checagem.
     let p = crate::permissoes::estado();
+    let microfones = crate::audio::microfones();
+    let escolhido = cfg.microphone.trim();
+    let em_uso = if escolhido.is_empty() {
+        microfones
+            .iter()
+            .find(|m| m.padrao)
+            .map(|m| format!("{} (padrão do sistema)", m.nome))
+    } else {
+        microfones
+            .iter()
+            .find(|m| m.id == escolhido)
+            .map(|m| m.nome.clone())
+    };
     itens.push(
         if p.microfone {
-            Item::novo(true, "Microfone", "autorizado para o Ditar")
+            let detalhe = match &em_uso {
+                Some(nome) => format!("autorizado · entrada: {nome}"),
+                None => "autorizado · aparelho escolhido fora do ar, usando o padrão".to_string(),
+            };
+            Item::novo(true, "Microfone", detalhe)
         } else {
             Item::novo(false, "Microfone", "não autorizado")
                 .conserto("menu do Ditar > Microfone (abre Ajustes > Privacidade)")

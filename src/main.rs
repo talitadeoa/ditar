@@ -51,6 +51,27 @@ fn main() {
                 return;
             }
             "--setup" => setup = true,
+            "--mics" | "--microfones" => {
+                let microfones = ditar::audio::microfones();
+                if microfones.is_empty() {
+                    println!("ditar: nenhum microfone de entrada encontrado");
+                    std::process::exit(1);
+                }
+                println!("ditar — microfones de entrada\n");
+                for mic in &microfones {
+                    let marcas = [
+                        if mic.id == cfg.microphone.trim() { "← escolhido" } else { "" },
+                        if mic.padrao { "(padrão do sistema)" } else { "" },
+                    ]
+                    .into_iter()
+                    .filter(|m| !m.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                    println!("  {:<40} {marcas}", mic.nome);
+                    println!("  {:<40} {}", "", mic.id);
+                }
+                return;
+            }
             "--download" => {
                 let padrao = args
                     .get(i + 1)
@@ -115,6 +136,15 @@ fn main() {
                 } else {
                     config::Mode::Toggle
                 };
+                i += 1;
+            }
+            // Id do CoreAudio (o `--mics` mostra). Vazio = padrao do sistema.
+            "--mic" | "--microfone" => {
+                let Some(valor) = args.get(i + 1) else {
+                    eprintln!("ditar: --mic precisa do id do aparelho (veja `ditar --mics`)");
+                    std::process::exit(2);
+                };
+                cfg.microphone = valor.clone();
                 i += 1;
             }
             "--no-key2" => cfg.key2 = String::new(),
@@ -261,7 +291,7 @@ fn rodar_uma_vez(
         },
         None => {
             println!("ditar: fale (3 s)…");
-            let rec = match audio::Recorder::start() {
+            let rec = match audio::Recorder::start(&cfg.microphone) {
                 Ok(r) => r,
                 Err(e) => {
                     eprintln!("ditar: {e}");
@@ -322,6 +352,7 @@ fn uso() {
          Uso:\n  \
          ditar                 app de barra de menu (atalho global, é o Ditar.app)\n  \
          ditar --check         diagnóstico: modelo, permissões, microfone\n  \
+         ditar --mics          lista os microfones de entrada (e o escolhido)\n  \
          ditar --setup         cria o config e baixa o modelo padrão\n  \
          ditar --download [nome]  baixa um modelo ggml (padrão: base-q5_1)\n  \
          ditar --once          grava 3 s e transcreve (teste do microfone)\n  \
@@ -337,6 +368,7 @@ fn uso() {
          --hold | --toggle                   modo da tecla principal\n  \
          --key2 TECLA | --no-key2            segunda tecla\n  \
          --clipboard | --type | --no-paste   entrega do texto\n  \
+         --mic ID         microfone de entrada (padrão: do sistema)\n  \
          --no-sound       sem bipes\n  \
          --audio-ctx N    frames do encoder (padrão: calculado do áudio)\n  \
          -v, --verbose    mostra o que está acontecendo\n",

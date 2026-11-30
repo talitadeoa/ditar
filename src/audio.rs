@@ -26,15 +26,69 @@ impl From<String> for AudioError {
 
 type Buffer = Arc<Mutex<Vec<f32>>>;
 
+/// Um microfone de entrada, do jeito que o menu mostra e o config guarda.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Microfone {
+    /// Id estavel do CoreAudio (`coreaudio:<uid>`), o que vai para o config.
+    pub id: String,
+    pub nome: String,
+    /// É o dispositivo de entrada padrão do sistema agora?
+    pub padrao: bool,
+}
+
+/// Lista os microfones disponiveis. O menu chama isto a cada abertura —
+/// plugar um headset precisa aparecer sem reiniciar o app.
+pub fn microfones() -> Vec<Microfone> {
+    let host = cpal::default_host();
+    let padrao = host
+        .default_input_device()
+        .and_then(|d| d.id().ok())
+        .map(|id| id.to_string());
+    let Ok(dispositivos) = host.input_devices() else {
+        return Vec::new();
+    };
+    let mut lista: Vec<Microfone> = Vec::new();
+    for dispositivo in dispositivos {
+        let Ok(id) = dispositivo.id() else {
+            continue;
+        };
+        let id = id.to_string();
+        // O CoreAudio as vezes lista o mesmo dispositivo duas vezes (entrada
+        // agregada, agregado do sistema): fica so a primeira ocorrencia.
+        if lista.iter().any(|m| m.id == id) {
+            continue;
+        }
+        let nome = dispositivo
+            .description()
+            .map(|d| d.name().to_string())
+            .unwrap_or_else(|_| dispositivo.to_string());
+        lista.push(Microfone {
+            padrao: padrao.as_deref() == Some(id.as_str()),
+            id,
+            nome,
+        });
+    }
+    lista
+}
+
+/// Nome legivel de um id guardado no config (o menu mostra o nome, nao o UID).
+pub fn nome_do_microfone(id: &str) -> Option<String> {
+    microfones().into_iter().find(|m| m.id == id).map(|m| m.nome)
+}
+
 enum Fonte {
     Microfone {
         _stream: Stream,
         buffer: Buffer,
         rate: u32,
+        /// Nome do dispositivo escolhido, para o menu dizer o que esta em uso.
+        nome: String,
+        /// Aviso quando o microfone do config sumiu (caiu para o padrao).
+        aviso: Option<String>,
     },
     /// `DITAR_FAKE_MIC=arquivo.wav`: o atalho inteiro roda sem microfone.
     /// Existe para testar o caminho tap -> transcricao -> colagem sem falar.
-    Arquivo(Vec<f32>),
+    Arquivo { audio: Vec<f32>, caminho: String },
 }
 
 pub struct Recorder {
@@ -42,21 +96,23 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    /// Abre o microfone padrao e comeca a acumular amostras (ou usa o WAV de
-    /// `DITAR_FAKE_MIC`, quando definido).
-    pub fn start() -> Result<Self, AudioError> {
-        if let Ok(caminho) = std::env::var("DITAR_FAKE_MIC") {
-            if !caminho.is_empty() {
+    /// Abre o microfone e comeca a acumular amostras.
+    ///
+    /// `escolha` é o id guardado no config (vazio = padrao do sistema). Um id
+    /// explicito **vence** o `DITAR_FAKE_MIC`: era essa a armadilha que fazia
+    /// todo ditado transcrever o mesmo WAV — a variavel ficava no ambiente do
+    /// app (herdada do shell que o abriu) e nao havia como sair dela pelo menu.
+    pub fn start(escolha: &str) -> Result<Self, AudioError> {
+        if escolha.trim().is_empty() {
+            if let Some(caminho) = audio_simulado() {
                 let audio = read_wav(std::path::Path::new(&caminho))?;
                 return Ok(Self {
-                    fonte: Fonte::Arquivo(audio),
+                    fonte: Fonte::Arquivo { audio, caminho },
                 });
             }
         }
         let host = cpal::default_host();
-        let device = host
-            .default_input_device()
-            .ok_or_else(|| AudioError("nenhum microfone de entrada encontrado".into()))?;
+        let (device, nome, aviso) = escolher_dispositivo(&host, escolha)?;
         let supported = device
             .default_input_config()
             .map_err(|e| AudioError(format!("config de entrada indisponivel: {e}")))?;
@@ -91,6 +147,8 @@ impl Recorder {
                 _stream: stream,
                 buffer,
                 rate,
+                nome,
+                aviso,
             },
         })
     }
@@ -98,18 +156,32 @@ impl Recorder {
     pub fn sample_rate(&self) -> u32 {
         match &self.fonte {
             Fonte::Microfone { rate, .. } => *rate,
-            Fonte::Arquivo(_) => WHISPER_RATE,
+            Fonte::Arquivo { .. } => WHISPER_RATE,
+        }
+    }
+
+    /// De onde o audio esta vindo, para o menu e para o `-v`.
+    pub fn descricao(&self) -> String {
+        match &self.fonte {
+            Fonte::Microfone {
+                nome, rate, aviso, ..
+            } => match aviso {
+                Some(aviso) => format!("{nome} ({rate} Hz) — {aviso}"),
+                None => format!("{nome} ({rate} Hz)"),
+            },
+            Fonte::Arquivo { caminho, .. } => format!("áudio simulado: {caminho}"),
         }
     }
 
     /// Fecha o stream e devolve o audio ja em 16 kHz mono, sem silencio nas pontas.
     pub fn stop(self) -> Vec<f32> {
         match self.fonte {
-            Fonte::Arquivo(audio) => audio,
+            Fonte::Arquivo { audio, .. } => audio,
             Fonte::Microfone {
                 _stream,
                 buffer,
                 rate,
+                ..
             } => {
                 let mut guard = buffer.lock().unwrap();
                 let bruto = std::mem::take(&mut *guard);
@@ -118,6 +190,59 @@ impl Recorder {
             }
         }
     }
+}
+
+/// O `DITAR_FAKE_MIC` so vale para quem pediu explicitamente um arquivo: um
+/// microfone escolhido no config desliga o modo simulado.
+fn audio_simulado() -> Option<String> {
+    let caminho = std::env::var("DITAR_FAKE_MIC").ok()?;
+    if caminho.trim().is_empty() {
+        return None;
+    }
+    if !std::path::Path::new(&caminho).is_file() {
+        eprintln!("ditar: DITAR_FAKE_MIC aponta para {caminho}, que nao existe; usando o microfone");
+        return None;
+    }
+    eprintln!("ditar: DITAR_FAKE_MIC={caminho} — microfone simulado, nao e a sua voz");
+    Some(caminho)
+}
+
+/// Resolve o dispositivo de entrada: o escolhido no config, ou o padrao do
+/// sistema. Se o escolhido sumiu (headset desconectado), cai para o padrao com
+/// um aviso visivel em vez de ficar mudo em silencio.
+fn escolher_dispositivo(
+    host: &cpal::Host,
+    escolha: &str,
+) -> Result<(cpal::Device, String, Option<String>), AudioError> {
+    let sem_microfone = || AudioError("nenhum microfone de entrada encontrado".into());
+    let escolha = escolha.trim();
+    if !escolha.is_empty() {
+        if let Ok(dispositivos) = host.input_devices() {
+            for dispositivo in dispositivos {
+                if dispositivo.id().map(|i| i.to_string()).as_deref() == Ok(escolha) {
+                    let nome = nome_do_dispositivo(&dispositivo);
+                    return Ok((dispositivo, nome, None));
+                }
+            }
+        }
+        let padrao = host.default_input_device().ok_or_else(sem_microfone)?;
+        let nome = nome_do_dispositivo(&padrao);
+        return Ok((
+            padrao,
+            nome,
+            Some("o microfone escolhido não está disponível; usando o padrão".into()),
+        ));
+    }
+    let padrao = host.default_input_device().ok_or_else(sem_microfone)?;
+    let nome = nome_do_dispositivo(&padrao);
+    Ok((padrao, nome, None))
+}
+
+fn nome_do_dispositivo(dispositivo: &cpal::Device) -> String {
+    dispositivo
+        .description()
+        .map(|d| d.name().to_string())
+        .unwrap_or_else(|_| dispositivo.to_string())
 }
 
 fn build<T>(

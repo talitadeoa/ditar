@@ -52,6 +52,7 @@ macOS continua vendo o mesmo Ditar.
 | Ditar uma frase | segure **Option direita**, fale, solte |
 | Ditar um texto longo | aperte **Option esquerda**, fale, aperte de novo |
 | Trocar a tecla / o modo | menu do ícone → **Tecla do ditado** / **Modo da tecla** |
+| Trocar o microfone | menu do ícone → **Microfone** (padrão = o do sistema) |
 | Desligar a segunda tecla | menu → **Segunda tecla** → desligada |
 | Copiar o último texto | menu → **Copiar último** |
 | Abrir no login | menu → **Abrir no login** (item de login do macOS) |
@@ -68,6 +69,7 @@ O app é o caminho normal; a CLI existe para diagnóstico e scripts.
 
 ```bash
 ditar --check          # diagnóstico completo (o mesmo do menu)
+ditar --mics           # lista os microfones de entrada e o escolhido
 ditar --testar [s]     # simula o atalho por s segundos (autoteste do fluxo)
 ditar --once           # grava 3 s e transcreve
 ditar --file fala.wav  # transcreve um WAV
@@ -80,7 +82,8 @@ ditar -v               # mostra o que está acontecendo
 `--testar` é o teste que não depende de dedo humano: ele posta a mesma tecla no
 tap, e o caminho inteiro (tap → microfone → Whisper → colagem) roda de verdade.
 Para testar sem falar, `DITAR_FAKE_MIC=/tmp/fala.wav` troca o microfone por um
-WAV.
+WAV. Um microfone escolhido (menu ou `mic` no config) **vence** a variável — é
+assim que se sai do modo simulado sem reiniciar nada.
 
 ## Config (`~/.config/ditar/config.toml`)
 
@@ -96,6 +99,7 @@ mode      = "hold"           # hold (segura) | toggle (aperta)
 key2      = "option_left"    # "" desliga
 mode2     = "toggle"
 paste     = "clipboard"      # clipboard | type | none
+mic       = ""               # id do CoreAudio; "" = padrao do sistema
 sound     = true
 gaia_url  = ""               # opcional: manda o texto também para o gaia serve
 gaia_token = ""
@@ -133,6 +137,10 @@ whisper.cpp — de ~11 s para ~1,5 s na mesma frase.
 - **Microfone a 48 kHz**: reamostragem para 16 kHz e corte de silêncio nas
   pontas antes do Whisper (silêncio nas pontas faz o modelo alucinar
   "Obrigado.").
+- **Microfone escolhível por id** (`coreaudio:<uid>`), não por nome: o nome
+  muda com o idioma do macOS e dois headsets podem se chamar igual. Se o
+  aparelho some (headset desconectado), o ditado cai para o padrão do sistema e
+  o menu avisa — em vez de ficar mudo em silêncio.
 - **Entrada segura** (`IsSecureEventInputEnabled`): em campo de senha o tap
   nem abre a captura.
 - **Início no login** por `SMAppService.mainAppService`, sem `.plist` nem

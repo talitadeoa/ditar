@@ -46,6 +46,10 @@ pub struct Config {
     pub key2: String,
     pub mode2: Mode,
     pub paste: PasteMode,
+    /// Id do microfone escolhido (`coreaudio:<uid>`). Vazio = o padrao do
+    /// sistema. Guardar o **id** e nao o nome importa: o nome muda com o
+    /// idioma do macOS e dois headsets podem se chamar "Microfone externo".
+    pub microphone: String,
     /// Se definido, o texto tambem vai para `POST /turn` do `gaia serve`.
     pub gaia_url: String,
     pub gaia_token: String,
@@ -67,6 +71,7 @@ impl Default for Config {
             key2: "option_left".to_string(),
             mode2: Mode::Toggle,
             paste: PasteMode::Clipboard,
+            microphone: String::new(),
             gaia_url: String::new(),
             gaia_token: String::new(),
             sound: true,
@@ -167,6 +172,9 @@ impl Config {
                 "none" => PasteMode::None,
                 _ => PasteMode::Clipboard,
             };
+        }
+        if let Some(v) = get("mic").or_else(|| get("microphone")).or_else(|| get("microfone")) {
+            cfg.microphone = v;
         }
         if let Some(v) = get("gaia_url") {
             cfg.gaia_url = v;
@@ -289,6 +297,7 @@ pub fn salvar(cfg: &Config) -> std::io::Result<()> {
             ),
         ),
         ("sound", cfg.sound.to_string()),
+        ("mic", format!("\"{}\"", cfg.microphone)),
         ("gaia_url", format!("\"{}\"", cfg.gaia_url)),
         ("gaia_token", format!("\"{}\"", cfg.gaia_token)),
     ];
@@ -362,6 +371,10 @@ mode2     = "toggle"
 
 # clipboard = copia e cola (padrão); type = digita; none = não entrega
 paste     = "clipboard"
+
+# Microfone pelo id do CoreAudio (o menu do Ditar preenche). Vazio = o padrão
+# do sistema; escolher um id aqui também desliga o DITAR_FAKE_MIC.
+mic       = ""
 
 # Bipes curtos ao começar/terminar a captura.
 sound     = true
