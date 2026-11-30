@@ -1,160 +1,166 @@
 # ditar
 
-Ditado global para macOS que usa **Whisper local** (whisper.cpp) — sem nuvem,
-sem assinatura e sem servidor. Segura a **Option direita**, fala, solta: o texto
-aparece no app em foco, com acentuação.
-
-É a mesma ideia do STT da Gaia (faster-whisper local em pt-BR), mas como
-utilitário de sistema: funciona no navegador, no Slack, no editor, no terminal,
-em qualquer campo de texto — não só dentro da Gaia.
+Ditado por voz para macOS com **Whisper local**. Segura a **Option direita**,
+fala, solta: o texto aparece no app em foco. Sem nuvem, sem assinatura, sem
+servidor — o áudio não sai do Mac.
 
 ```
-Option direita (segura) ──► microfone ──► Whisper (base-q5_1, pt) ──► cola no app
-                                                                            ▲
-                                              opcional: POST /turn do gaia serve ┘
+Option direita (segura) ─► microfone ─► Whisper (base-q5_1, pt) ─► cola no app
 ```
 
-## Instalação
+O app mora na **barra de menu**: o ícone de microfone é o estado (ocioso,
+gravando, transcrevendo) e também os ajustes.
 
-```bash
-brew install cmake                 # só no build
-cargo build --release
-sudo install -m 755 target/release/ditar /usr/local/bin/ditar
-ditar --setup                      # cria ~/.config/ditar/config.toml
-```
+## Instalar
 
-Baixe um modelo ggml do whisper.cpp:
-
-```bash
-mkdir -p ~/.local/share/ditar/models
-curl -L -o ~/.local/share/ditar/models/ggml-base-q5_1.bin \
-  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin
-```
-
-Rode uma vez pelo Terminal (`/usr/local/bin/ditar -v`) para o macOS mostrar o
-pedido de **Microfone**, e libere em Ajustes do Sistema → Privacidade e Segurança:
+1. Abra **`instalar.sh`** no Finder (duplo clique). Ele compila se preciso,
+   monta `/Applications/Ditar.app`, assina e abre.
+2. Na primeira abertura o app explica as três permissões e **pede uma por
+   vez**, com o próprio nome:
 
 | Permissão | Para quê | Sem ela |
 |---|---|---|
-| **Microfone** | capturar a fala | áudio chega zerado (sem erro) |
-| **Acessibilidade** | colar o texto e ver a tecla | o `Cmd+V` é aceito e descartado |
-| **Monitoramento de Entrada** | ver o evento da Option | o atalho não dispara |
+| **Microfone** | capturar a fala | áudio chega mudo |
+| **Acessibilidade** | colar o texto | o `Cmd+V` é descartado em silêncio |
+| **Monitoramento de Entrada** | perceber a tecla | o atalho não dispara |
 
-A permissão é por **caminho do binário**. Mover o executável exige conceder de
-novo (`tccutil reset Accessiblity` se o macOS insistir no caminho antigo).
+Nada de terminal, `--trust`, `launchctl` ou `sudo`. Se alguma permissão for
+negada por engano, o menu mostra o item em vermelho e leva direto ao painel
+certo dos Ajustes.
 
-Para deixar sempre no ar, use o agente de `launchd/br.com.ditar.plist`.
+**Não abra o binário de `target/release`.** A permissão do macOS é dada ao
+*app* (`br.com.ditar` + caminho); um binário solto não tem permissão, e é isso
+que enchia a lista de Acessibilidade com `ditar`, `perm_probe` e `paste_probe`.
 
-## Uso
+### Por que a permissão sobrevive a um build novo
 
-```bash
-ditar                      # daemon: hold Option direita -> fala -> solta
-ditar --toggle             # aperta para começar, aperta de novo para parar
-ditar --once               # grava 3 s e transcreve (testa microfone)
-ditar --file fala.wav      # transcreve um WAV (testa o modelo)
-ditar --type               # digita o texto em vez de colar
-ditar --no-paste           # só imprime (não entrega em app nenhum)
-ditar --key f13 --toggle   # troca a primeira tecla
-```
-
-Debug de cada camada, sem microfone e sem teclado:
+O `instalar.sh` assina com um requisito designado **por identificador**:
 
 ```bash
-cargo run --release --example tap_probe     # a tecla chega no event tap?
-cargo run --release --example mic_probe     # o microfone entrega áudio?
-cargo run --release --example paste_probe -- "texto" clipboard
-cargo run --release --example fake_hold -- 3   # simula segurar a Option direita
-DITAR_FAKE_MIC=/tmp/fala.wav ditar -v          # atalho inteiro, áudio de arquivo
+codesign --force --sign - --identifier br.com.ditar \
+  --requirements '=designated => identifier "br.com.ditar"' /Applications/Ditar.app
 ```
+
+A assinatura ad-hoc padrão usa o *cdhash* do binário, então cada rebuild virava
+"outro app" e pedia as permissões de novo. Com o requisito por identificador, o
+macOS continua vendo o mesmo Ditar.
+
+## Usar
+
+| Ação | Como |
+|---|---|
+| Ditar uma frase | segure **Option direita**, fale, solte |
+| Ditar um texto longo | aperte **Option esquerda**, fale, aperte de novo |
+| Trocar a tecla / o modo | menu do ícone → **Tecla do ditado** / **Modo da tecla** |
+| Desligar a segunda tecla | menu → **Segunda tecla** → desligada |
+| Copiar o último texto | menu → **Copiar último** |
+| Abrir no login | menu → **Abrir no login** (item de login do macOS) |
+| Ver o que falta | clique no ícone: cada permissão aparece com ✓ ou ✗ |
+
+O par padrão é Option direita em **hold** + Option esquerda em **toggle**. A
+direita continua servindo de modificador: se outra tecla for pressionada
+durante a captura, o ditado é cancelado — então `Option+e` para acento continua
+funcionando. Em teclado externo, F13/F14 são melhores (não são modificador).
+
+## Linha de comando
+
+O app é o caminho normal; a CLI existe para diagnóstico e scripts.
+
+```bash
+ditar --check          # diagnóstico completo (o mesmo do menu)
+ditar --testar [s]     # simula o atalho por s segundos (autoteste do fluxo)
+ditar --once           # grava 3 s e transcreve
+ditar --file fala.wav  # transcreve um WAV
+ditar --setup          # cria o config e baixa o modelo
+ditar --restart        # reabre o app (recarrega config e modelo)
+ditar --permissoes     # pede as três permissões
+ditar -v               # mostra o que está acontecendo
+```
+
+`--testar` é o teste que não depende de dedo humano: ele posta a mesma tecla no
+tap, e o caminho inteiro (tap → microfone → Whisper → colagem) roda de verdade.
+Para testar sem falar, `DITAR_FAKE_MIC=/tmp/fala.wav` troca o microfone por um
+WAV.
 
 ## Config (`~/.config/ditar/config.toml`)
+
+Opcional — o app abre com os valores padrão, e o menu escreve nele sem apagar
+os comentários.
 
 ```toml
 model     = "~/.local/share/ditar/models/ggml-base-q5_1.bin"
 language  = "pt"
 threads   = 4
-
-# Duas teclas, cada uma com o seu modo. As duas funcionam ao mesmo tempo.
-key       = "option_right"   # padrao
-mode      = "hold"           # hold = segura enquanto fala
-key2      = "option_left"    # padrao ("" desliga)
-mode2     = "toggle"         # toggle = aperta para comecar/parar
-
-paste     = "clipboard"    # clipboard | type | none
-sound     = true           # bipes de início/fim
-gaia_url  = ""             # opcional: manda o texto também para o gaia serve
+key       = "option_right"   # option_left | cmd_right | ctrl_right | fn | f5 | f6 | f8 | f13 | f14
+mode      = "hold"           # hold (segura) | toggle (aperta)
+key2      = "option_left"    # "" desliga
+mode2     = "toggle"
+paste     = "clipboard"      # clipboard | type | none
+sound     = true
+gaia_url  = ""               # opcional: manda o texto também para o gaia serve
 gaia_token = ""
 ```
 
-O par padrão é `Option direita` em **hold** + `Option esquerda` em **toggle**:
-a direita é a tecla de frases curtas (segura, fala, solta) e continua servindo
-de modificador — com `hold`, outra tecla durante a captura cancela, então
-`Option+e` para acento continua funcionando. A esquerda é a tecla de ditado
-longo (aperta uma vez, fala, aperta de novo). Como o acento é digitado com a
-direita, as duas não brigam.
+## Modelo
 
-Em teclado externo, `f13`/`f14` são melhores que a Option esquerda: não são
-modificador nenhum. O teclado interno do MacBook Air não tem essas teclas.
+O padrão é `ggml-base-q5_1` (60 MB) e o app baixa sozinho no primeiro uso.
+Medido num MacBook Air Intel i5-8210Y, frases de 3–6 s:
 
-## Modelo: o que coube neste Mac
-
-Medido num MacBook Air Intel i5-8210Y (2 núcleos), frases de 3 a 6 s:
-
-| Modelo | Tam. | Latência | Qualidade em pt |
+| Modelo | Tamanho | Latência | Qualidade em pt |
 |---|---|---|---|
 | `ggml-base-q5_1` | 60 MB | **1,5 – 4 s** | boa; erra palavra rara |
 | `ggml-small-q5_1` | 190 MB | 4 – 15 s | melhor, mas a espera incomoda |
-| `ggml-small` | 490 MB | 6 – 65 s | igual ao q5_1, 3x mais lento |
+| `ggml-small` | 490 MB | 6 – 65 s | igual ao q5_1, 3× mais lento |
 
-O padrão é o `base-q5_1`. O ganho grande veio de duas coisas, não do modelo:
-carregar o modelo **uma vez** (fica ~180 ms) e cortar o encoder para o tamanho
-real do áudio (`audio_ctx`) em vez dos 30 s fixos do whisper.cpp — de ~11 s para
-~1,5 s na mesma frase.
+O ganho grande não veio do modelo: carregar **uma vez** (~180 ms) e cortar o
+encoder para o tamanho real do áudio (`audio_ctx`) em vez dos 30 s fixos do
+whisper.cpp — de ~11 s para ~1,5 s na mesma frase.
 
-## Como funciona (e as armadilhas que já custaram tempo)
+## Como funciona
 
-- **`CGEventTap` em `HeadInsertEventTap`** vê `FlagsChanged`. Só o evento de
-  flags, sem tecla extra: nada de registrar `Option` como hotkey combinada.
-  O callback **não pode bloquear** — o macOS desativa o tap por timeout e o
-  atalho morre calado. Todo trabalho pesado vai para uma thread.
-- **Option direita como modificador continua funcionando no modo `hold`**: se
-  outra tecla for pressionada durante a captura, a sessão é cancelada e nada é
-  colado. Sem isso, `Option+e` para digitar acento dispararia um ditado vazio.
-- **Colar > digitar.** `CGEventKeyboardSetUnicodeString` é ignorado por alguns
-  apps (VSCode, Terminal com bracketed paste) e perde acento em outros. O
-  caminho padrão copia, manda `Cmd+V` e **devolve o clipboard anterior**.
-- **Sem Acessibilidade o `Cmd+V` some em silêncio** (`CGEventPost` retorna ok).
-  O binário checa `AXIsProcessTrusted` e avisa em vez de falhar mudo.
-- **Entrada segura** (`IsSecureEventInputEnabled`, do Carbon): em campo de senha
-  ou Terminal com "Secure Keyboard Entry" o tap nem abre a captura.
-- **Microfone a 48 kHz**: o CoreAudio entrega o que o dispositivo quiser; o
-  reamostreio para 16 kHz e o corte de silêncio nas pontas acontecem antes do
-  Whisper (silêncio nas pontas é o que faz o modelo alucinar "Obrigado.").
-- **`audio_ctx`**: o whisper.cpp sempre processa 30 s de encoder. Para um ditado
-  de 4 s, cortar o contexto é o maior ganho de CPU disponível — e não mudou
-  nenhuma palavra nos testes.
-
-## Ponte com a Gaia (opcional)
-
-Com `gaia_url` preenchido, cada ditado também vira um turno:
-
-```toml
-gaia_url   = "http://100.x.y.z:8787"
-gaia_token = "..."   # GAIA_SERVE_TOKEN
-```
-
-O `POST /turn` responde `202` na hora (o turno roda no motor); a resposta da
-Gaia aparece no painel/TUI via SSE, não na tela onde você ditou. Isso evita
-duas interfaces disputando o foco. O cliente é HTTP mínimo (sem TLS — o caso de
-uso é tailnet/loopback).
+- **Um processo.** `NSStatusItem` (AppKit, via `objc2`) + `CGEventTap` +
+  Whisper no mesmo binário. Antes havia um app Swift separado conversando por
+  pipe; as duas metades nunca foram compiladas juntas, e o TCC via dois
+  programas diferentes.
+- **`CGEventTap` em `HeadInsertEventTap`** vê `FlagsChanged`. O callback **não
+  pode bloquear** (o macOS desativa o tap por timeout); trabalho pesado vai
+  para thread, e `TapDisabledByTimeout` religa o tap.
+- **Segunda chance sem reiniciar**: um timer de 0,5 s tenta reabrir o tap
+  quando o usuário concede Monitoramento de Entrada em Ajustes.
+- **Colar > digitar.** O padrão copia, manda `Cmd+V` e devolve o clipboard
+  anterior. Eventos do próprio ditar levam `MARCA_DITAR` (`kCGEventSourceUserData`)
+  para o tap não confundir a colagem com "outra tecla".
+- **Microfone a 48 kHz**: reamostragem para 16 kHz e corte de silêncio nas
+  pontas antes do Whisper (silêncio nas pontas faz o modelo alucinar
+  "Obrigado.").
+- **Entrada segura** (`IsSecureEventInputEnabled`): em campo de senha o tap
+  nem abre a captura.
+- **Início no login** por `SMAppService.mainAppService`, sem `.plist` nem
+  `launchctl`.
 
 ## Limites conhecidos
 
-- **Só macOS** (usa `CGEventTap`, Carbon e CoreAudio via `cpal`).
+- **Só macOS 13+** (usa `SMAppService`; o resto funciona em 12).
 - **Sem TLS** na ponte com a Gaia.
-- **Sem streaming**: transcreve quando você solta a tecla. Para texto parcial
-  ao vivo seria preciso um segundo caminho com janela deslizante.
-- **CPU**: em Mac Intel o `base` é o teto confortável. Em Apple Silicon, use
-  `ggml-small` ou `large-v3-turbo` e o Metal (`--features metal`), que aqui não
-  foi usado porque o alvo é Intel.
-- **Primeiro build**: ~8 min (compila o whisper.cpp + ggml). Depois, incremental.
+- **Sem streaming**: transcreve quando você solta a tecla.
+- **CPU**: em Mac Intel o `base` é o teto confortável. Em Apple Silicon use
+  `ggml-small` ou `large-v3-turbo`.
+- **Primeiro build**: ~8 min (compila whisper.cpp + ggml). Depois, incremental.
+
+## Mapa do código
+
+| Arquivo | Papel |
+|---|---|
+| `src/app.rs` | barra de menu, ícone, menu, permissões guiadas |
+| `src/lib.rs` | orquestra: carrega modelo, abre atalho, reinicia |
+| `src/main.rs` | CLI e entrada do app |
+| `src/estado.rs` | estado compartilhado entre threads e UI |
+| `src/hotkey.rs` | `CGEventTap`, estado por atalho, cancelamento do hold |
+| `src/audio.rs` | cpal → f32 mono, 16 kHz, `trim_silence`, WAV |
+| `src/whisper.rs` | whisper-rs: modelo carregado uma vez, `auto_audio_ctx` |
+| `src/paste.rs` | entrega: `Cmd+V` via clipboard ou digitação |
+| `src/permissoes.rs` | preflight e pedido sequencial das três permissões |
+| `src/instalar.rs` | início no login (`SMAppService`) |
+| `src/diagnostico.rs` | itens do `--check` |
+| `src/teclas.rs` | lista única de teclas (config, menu, autoteste) |
+| `src/autoteste.rs` | `--testar`: simula o atalho |

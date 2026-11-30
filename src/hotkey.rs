@@ -1,4 +1,5 @@
-//! Atalho global via `CGEventTap` (flagsChanged/teclas comuns).
+//! Atalho global via `CGEventTap` (flagsChanged/teclas comuns), rodando no
+//! runloop principal do app.
 //!
 //! Cada tecla tem o seu modo, e as duas convivem:
 //!
@@ -13,9 +14,13 @@
 //! pessoa pode digitar/corrigir no meio), mas tambem nao ha risco de acidente:
 //! F13 nao faz parte de combinacao nenhuma.
 //!
-//! O callback roda no runloop principal: ele so mexe em estado e joga o
+//! O callback roda no runloop principal: ele só mexe em estado e joga o
 //! trabalho pesado (fechar microfone, transcrever, colar) para uma thread.
 //! Bloquear o runloop aqui faz o macOS desativar o tap por timeout.
+//!
+//! O tap é criado aqui mas **não** chama `CFRunLoop::run`: quem roda o loop é
+//! o AppKit (`NSApplication::run`). Antes existia um `run_current` neste
+//! módulo, o que impedia UI e atalho de viverem no mesmo processo.
 
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -106,11 +111,11 @@ fn resolver(nome: &str) -> Result<Tecla, String> {
         "f8" => Tecla::Comum(0x64),
         "f13" => Tecla::Comum(0x69),
         "f14" => Tecla::Comum(0x6B),
-        "" => return Err("tecla vazia".to_string()),
+        "" | "desligada" => return Err("tecla desligada".to_string()),
         outro => {
             return Err(format!(
-                "tecla desconhecida no config: {outro} \
-                 (use option_right, option_left, cmd_right, ctrl_right, fn, f5, f6, f8, f13 ou f14)"
+                "tecla desconhecida: {outro} (aceitas: {})",
+                crate::teclas::NOMES.join(", ")
             ))
         }
     };
@@ -163,6 +168,7 @@ impl Estado {
                 if cfg.sound {
                     crate::som::tocar("Tink");
                 }
+                crate::eventos::gravando();
                 Ok(())
             }
             Err(e) => {
@@ -174,7 +180,8 @@ impl Estado {
     }
 }
 
-pub fn run(cfg: Config, motor: whisper::Shared) -> Result<(), String> {
+/// Abre o tap e o pendura no runloop do chamador (o do AppKit).
+pub fn abrir(cfg: Config, motor: whisper::Shared) -> Result<(), String> {
     let mut atalhos: Vec<Atalho> = Vec::new();
     atalhos.push(Atalho {
         tecla: resolver(&cfg.key)?,
@@ -347,23 +354,23 @@ pub fn run(cfg: Config, motor: whisper::Shared) -> Result<(), String> {
     runloop.add_source(&origem, unsafe { kCFRunLoopCommonModes });
     tap.enable();
 
+    // Descrição curta o bastante para caber num item de menu: o nome técnico
+    // do config (`option_right`) não diz nada a quem está usando.
     let descricao = atalhos
         .iter()
         .map(|a| {
-            format!(
-                "{} {}",
-                cfg.key_para(a.tecla.keycode()).unwrap_or("?"),
-                match a.modo {
-                    Mode::Hold => "hold (segure para falar)",
-                    Mode::Toggle => "toggle (aperte para comecar/parar)",
-                }
-            )
+            crate::teclas::descricao(cfg.key_para(a.tecla.keycode()).unwrap_or("?"), a.modo)
         })
         .collect::<Vec<_>>()
-        .join(" · ");
-    println!("ditar ouvindo: {descricao}");
-    CFRunLoop::run_current();
-    drop(tap);
+        .join("  ·  ");
+    if cfg.verbose {
+        println!("ditar ouvindo: {descricao}");
+    }
+    crate::eventos::atalho(&descricao);
+    crate::eventos::ocioso();
+    // O tap fica vivo no runloop; o guardiao abaixo só impede que ele seja
+    // liberado ao sair desta função.
+    std::mem::forget(tap);
     Ok(())
 }
 
@@ -385,11 +392,19 @@ fn encerrar(
         // Sem microfone (o stream morreu no meio): nao deixa o estado preso em
         // "gravando", senao o atalho para de responder ate reiniciar.
         cancelada.store(false, Ordering::SeqCst);
+        crate::eventos::ocioso();
         return;
     };
     let descartar = cancelada.swap(false, Ordering::SeqCst);
     if cfg.sound && !descartar {
         crate::som::tocar("Pop");
+    }
+    // A UI acende "transcrevendo" aqui, nao depois: o silencio entre soltar a
+    // tecla e o texto aparecer e o unico momento em que o usuario duvida.
+    if descartar {
+        crate::eventos::ocioso();
+    } else {
+        crate::eventos::pensando();
     }
     thread::spawn(move || {
         let audio = rec.stop();
@@ -397,6 +412,7 @@ fn encerrar(
             if cfg.verbose {
                 println!("ditar: cancelado (outra tecla durante a captura)");
             }
+            crate::eventos::ocioso();
             return;
         }
         let segundos = audio.len() as f32 / audio::WHISPER_RATE as f32;
@@ -404,6 +420,7 @@ fn encerrar(
             println!("ditar: {segundos:.1}s de audio; transcrevendo");
         }
         if audio.is_empty() {
+            crate::eventos::ocioso();
             return;
         }
         let texto = {
@@ -416,8 +433,10 @@ fn encerrar(
                 if cfg.verbose {
                     println!("ditar: {texto}");
                 }
+                crate::eventos::texto(&texto);
                 if let Err(e) = paste::deliver(&texto, cfg.paste) {
                     eprintln!("ditar: {e}");
+                    crate::eventos::erro(&e);
                 }
                 if !cfg.gaia_url.is_empty() {
                     if let Err(e) = crate::gaia::enviar(&cfg, &texto) {
@@ -425,7 +444,27 @@ fn encerrar(
                     }
                 }
             }
-            Err(e) => eprintln!("ditar: {e}"),
+            Err(e) => {
+                eprintln!("ditar: {e}");
+                crate::eventos::erro(&e.0);
+            }
         }
+        crate::eventos::ocioso();
     });
+}
+
+/// Existe um event tap que este binario consegue abrir? (diagnostico)
+pub fn tap_disponivel() -> bool {
+    CGEventTap::new(
+        CGEventTapLocation::HID,
+        CGEventTapPlacement::HeadInsertEventTap,
+        CGEventTapOptions::ListenOnly,
+        vec![CGEventType::FlagsChanged],
+        |_, _, _| CallbackResult::Keep,
+    )
+    .map(|tap| {
+        tap.enable();
+        true
+    })
+    .unwrap_or(false)
 }

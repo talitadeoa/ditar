@@ -13,6 +13,25 @@ core-foundation = "0.10"
 core-foundation-sys = "0.8"
 core-graphics = "0.25"
 libc = "0.2"
+foreign-types = "0.5"
+
+# Interface nativa (barra de menu) no mesmo processo do daemon: uma
+# permissao so, um app so no TCC. `default-features = false` porque so
+# usamos algumas classes e o padrao arrasta o foundation inteiro.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDate", "NSDictionary", "NSError", "NSNotification", "NSObject", "NSString", "NSThread", "NSTimer", "NSValue", "block2"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "alloc", "NSApplication", "NSButton", "NSResponder", "NSEvent", "NSStatusBar",
+    "NSStatusItem", "NSStatusBarButton", "NSMenu", "NSMenuItem",
+    "NSImage", "NSAlert", "NSWorkspace", "NSControl", "NSView",
+    "NSGraphics", "NSColor", "NSFont", "NSRunningApplication", "NSPasteboard", "NSCell",
+    "NSWindow", "NSAlert", "NSSound",
+    "bitflags", "block2", "objc2-core-foundation",
+] }
+objc2-core-foundation = "0.3"
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat", "block2"] }
+objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
+block2 = "0.6"
 
 [profile.release]
 opt-level = 3

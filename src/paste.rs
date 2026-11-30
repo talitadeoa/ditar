@@ -124,7 +124,7 @@ extern "C" {
     fn AXIsProcessTrusted() -> bool;
 }
 
-/// Exposto para diagnostico (`examples/paste_probe.rs`).
+/// Exposto para o diagnóstico (`ditar --check`).
 pub fn confiavel() -> bool {
     ax_trusted()
 }

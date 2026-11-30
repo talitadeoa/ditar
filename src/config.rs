@@ -180,25 +180,47 @@ impl Config {
         if let Some(v) = get("verbose") {
             cfg.verbose = v == "true" || v == "1";
         }
+        // `DITAR_VERBOSE=1` evita editar o config só para ver o que acontece.
+        if std::env::var_os("DITAR_VERBOSE").is_some() {
+            cfg.verbose = true;
+        }
         cfg
     }
 
     /// Nome da tecla a partir do keycode (para a linha de status do daemon).
     pub fn key_para(&self, keycode: u16) -> Option<&'static str> {
-        let nome = match keycode {
-            0x3D => "option_right",
-            0x3A => "option_left",
-            0x36 => "cmd_right",
-            0x3E => "ctrl_right",
-            0x3F => "fn",
-            0x60 => "f5",
-            0x61 => "f6",
-            0x64 => "f8",
-            0x69 => "f13",
-            0x6B => "f14",
-            _ => return None,
-        };
-        Some(nome)
+        crate::teclas::nome(keycode)
+    }
+
+    /// Grava `chave = valor`, mantendo comentários e as outras linhas.
+    pub fn definir(&self, chave: &str, valor: &str) -> std::io::Result<()> {
+        let caminho = config_path();
+        let atual = std::fs::read_to_string(&caminho).unwrap_or_default();
+        let mut linhas: Vec<String> = atual.lines().map(String::from).collect();
+        let mut escreveu = false;
+        for linha in linhas.iter_mut() {
+            let sem_comentario = linha.split('#').next().unwrap_or("").trim();
+            let Some((nome, _)) = sem_comentario.split_once('=') else {
+                continue;
+            };
+            if nome.trim() != chave {
+                continue;
+            }
+            let sufixo = linha
+                .find('#')
+                .map(|i| format!("  {}", &linha[i..]))
+                .unwrap_or_default();
+            *linha = format!("{:<10}= {valor}{sufixo}", chave);
+            escreveu = true;
+            break;
+        }
+        if !escreveu {
+            linhas.push(format!("{chave} = {valor}"));
+        }
+        if let Some(pai) = caminho.parent() {
+            std::fs::create_dir_all(pai)?;
+        }
+        std::fs::write(&caminho, linhas.join("\n") + "\n")
     }
 }
 
@@ -229,6 +251,79 @@ fn parse(texto: &str) -> HashMap<String, String> {
     mapa
 }
 
+/// Escreve o `config.toml` inteiro a partir de um `Config`, preservando os
+/// comentários existentes linha a linha (as chaves conhecidas são trocadas no
+/// lugar; as desconhecidas ficam). É o caminho que a janela de ajustes usa.
+pub fn salvar(cfg: &Config) -> std::io::Result<()> {
+    let caminho = config_path();
+    let atual = std::fs::read_to_string(&caminho).unwrap_or_default();
+    let mut valores: Vec<(&str, String)> = vec![
+        ("model", format!("\"{}\"", cfg.model.display())),
+        ("language", format!("\"{}\"", cfg.language)),
+        ("threads", cfg.threads.to_string()),
+        ("key", format!("\"{}\"", cfg.key)),
+        (
+            "mode",
+            format!(
+                "\"{}\"",
+                if cfg.mode == Mode::Hold { "hold" } else { "toggle" }
+            ),
+        ),
+        ("key2", format!("\"{}\"", cfg.key2)),
+        (
+            "mode2",
+            format!(
+                "\"{}\"",
+                if cfg.mode2 == Mode::Hold { "hold" } else { "toggle" }
+            ),
+        ),
+        (
+            "paste",
+            format!(
+                "\"{}\"",
+                match cfg.paste {
+                    PasteMode::Clipboard => "clipboard",
+                    PasteMode::Type => "type",
+                    PasteMode::None => "none",
+                }
+            ),
+        ),
+        ("sound", cfg.sound.to_string()),
+        ("gaia_url", format!("\"{}\"", cfg.gaia_url)),
+        ("gaia_token", format!("\"{}\"", cfg.gaia_token)),
+    ];
+    let mut linhas: Vec<String> = atual.lines().map(String::from).collect();
+    if linhas.is_empty() {
+        linhas = exemplo_texto(&cfg.model).lines().map(String::from).collect();
+    }
+    for (chave, valor) in valores.drain(..) {
+        let mut achou = false;
+        for linha in linhas.iter_mut() {
+            let sem_comentario = linha.split('#').next().unwrap_or("").trim();
+            let Some((nome, _)) = sem_comentario.split_once('=') else {
+                continue;
+            };
+            if nome.trim() != chave {
+                continue;
+            }
+            let sufixo = linha
+                .find('#')
+                .map(|i| format!("  {}", &linha[i..]))
+                .unwrap_or_default();
+            *linha = format!("{:<10}= {valor}{sufixo}", chave);
+            achou = true;
+            break;
+        }
+        if !achou {
+            linhas.push(format!("{chave:<10}= {valor}"));
+        }
+    }
+    if let Some(pai) = caminho.parent() {
+        std::fs::create_dir_all(pai)?;
+    }
+    std::fs::write(&caminho, linhas.join("\n") + "\n")
+}
+
 /// Escreve um config comentado, se ainda nao existir.
 pub fn write_example() -> std::io::Result<PathBuf> {
     let caminho = config_path();
@@ -238,41 +333,45 @@ pub fn write_example() -> std::io::Result<PathBuf> {
     if let Some(pai) = caminho.parent() {
         std::fs::create_dir_all(pai)?;
     }
-    let modelo = default_model_path();
-    let texto = format!(
+    let texto = exemplo_texto(&default_model_path());
+    std::fs::write(&caminho, texto)?;
+    Ok(caminho)
+}
+
+fn exemplo_texto(modelo: &std::path::Path) -> String {
+    format!(
         r#"# ditar — segure a tecla, fale, o texto cai onde o cursor estiver.
-model     = "{}"
-language  = "pt"
-threads   = 4
+# Este arquivo é opcional: o app abre com os valores abaixo. Mudar pelo menu
+# do Ditar é mais fácil; editar aqui vale depois de "Reiniciar o ditado".
+modelo_ou_model = "{}"
 
 # Tecla principal: option_right | option_left | cmd_right | ctrl_right | fn |
-#                  f5 | f6 | f8 | fn | f13 | f14
+#                  f5 | f6 | f8 | f13 | f14
 key       = "option_right"
-# hold = segura enquanto fala (padrao); toggle = aperta para comecar/parar
+# hold = segura enquanto fala (padrão); toggle = aperta para começar/parar
 mode      = "hold"
 
-# Segunda tecla, com modo proprio. As duas funcionam ao mesmo tempo.
-# `option_left` em toggle: aperta uma vez, fala, aperta de novo para parar.
+# Segunda tecla, com modo próprio. As duas funcionam ao mesmo tempo.
+# option_left em toggle: aperta uma vez, fala, aperta de novo para parar.
 # A Option DIREITA continua sendo o modificador (Option+e para acento sai com a
-# mao direita, entao nao dispara o ditado). Em teclado externo, F13/F14 sao
-# melhores: nao sao modificador nenhum.
+# mão direita, então não dispara o ditado). Em teclado externo, F13/F14 são
+# melhores: não são modificador nenhum.
 # Deixe key2 = "" para desligar.
 key2      = "option_left"
 mode2     = "toggle"
 
-# clipboard = copia e cola (padrao); type = digita; none = nao entrega
+# clipboard = copia e cola (padrão); type = digita; none = não entrega
 paste     = "clipboard"
 
-# Bipes curtos ao comecar/terminar a captura.
+# Bipes curtos ao começar/terminar a captura.
 sound     = true
 
-# Opcional: manda o texto tambem para o `gaia serve` (sem TLS; use o
+# Opcional: manda o texto também para o `gaia serve` (sem TLS; use o
 # tailnet/IP local). Vazio = desligado.
 gaia_url   = ""
 gaia_token = ""
 "#,
         modelo.display()
-    );
-    std::fs::write(&caminho, texto)?;
-    Ok(caminho)
+    )
+    .replace("modelo_ou_model", "model")
 }
