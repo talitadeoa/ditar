@@ -77,6 +77,12 @@ o teclado inteiro. Se a tecla escreve um caractere (A, espaço, Delete), o app
 avisa: o ditado vai disparar junto com a digitação. As boas são as que não
 escrevem nada: **Page Up, Page Down**, Home, End, F13–F20.
 
+A troca vale na hora, sem reiniciar o app: as teclas que o tap compara vivem
+num `RwLock` compartilhado (`hotkey::ATUAIS`), trocado por `trocar_teclas` no
+evento seguinte. Microfone e modo também entram sem relaunch — o `Recorder` é
+aberto a cada captura. "Reiniciar o ditado" continua no menu para recarregar
+**este arquivo** depois de editado à mão.
+
 > Precisa do **Monitoramento de Entrada** liberado: é o mesmo event tap do
 > atalho que lê a tecla. Sem ele o menu avisa em vez de ficar esperando.
 

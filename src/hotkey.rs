@@ -21,9 +21,16 @@
 //! O tap é criado aqui mas **não** chama `CFRunLoop::run`: quem roda o loop é
 //! o AppKit (`NSApplication::run`). Antes existia um `run_current` neste
 //! módulo, o que impedia UI e atalho de viverem no mesmo processo.
+//!
+//! As teclas ficam num `RwLock` compartilhado (`ATUAIS`), e não congeladas na
+//! criação do tap: o menu troca a tecla com `trocar_teclas` e a mudança vale
+//! no evento seguinte, sem reiniciar o app (antes, cada escolha no menu
+//! custava um relaunch e ~1 s recarregando o modelo). Trocar de microfone
+//! também não reabre nada: o `Config` atrás do mesmo `RwLock` é lido na hora
+//! de abrir o `Recorder`.
 
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 
 use core_foundation::base::TCFType;
@@ -63,6 +70,87 @@ type Sessao = Arc<Mutex<Option<audio::Recorder>>>;
 struct Atalho {
     tecla: Tecla,
     modo: Mode,
+}
+
+/// As teclas que o tap escuta.
+///
+/// Fica atrás de um `RwLock` **compartilhado** (e não congelado na criação do
+/// tap) para o menu poder trocar a tecla sem reiniciar o app. Quem escreve é a
+/// UI e quem lê é o callback do tap — os dois no runloop principal, então o
+/// lock nunca disputa de fato; ele existe para o compilador, não para o
+/// escalonador.
+type Atalhos = Arc<RwLock<Vec<Atalho>>>;
+
+/// Opções que o callback consulta a cada evento (microfone, bipes, entrega).
+type Runtime = Arc<Mutex<Config>>;
+
+/// Erro de config que impede de abrir o atalho (tecla inexistente).
+fn montar_atalhos(cfg: &Config) -> Result<Vec<Atalho>, String> {
+    let mut atalhos: Vec<Atalho> = Vec::new();
+    atalhos.push(Atalho {
+        tecla: crate::teclas::resolver(&cfg.key)?,
+        modo: cfg.mode,
+    });
+    if !cfg.key2.trim().is_empty() {
+        let tecla2 = crate::teclas::resolver(&cfg.key2)?;
+        // Duas entradas para a mesma tecla so confundiriam: a segunda vence.
+        if atalhos
+            .iter()
+            .any(|a| a.tecla.keycode() == tecla2.keycode())
+        {
+            eprintln!("ditar: key2 igual a key; ignorando key2");
+        } else {
+            atalhos.push(Atalho {
+                tecla: tecla2,
+                modo: cfg.mode2,
+            });
+        }
+    }
+    Ok(atalhos)
+}
+
+/// Descrição curta o bastante para caber num item de menu: o nome técnico do
+/// config (`option_right`) não diz nada a quem está usando.
+fn descricao(cfg: &Config, atalhos: &[Atalho]) -> String {
+    let nomes = std::iter::once(cfg.key.as_str())
+        .chain((!cfg.key2.trim().is_empty()).then_some(cfg.key2.as_str()));
+    atalhos
+        .iter()
+        .zip(nomes)
+        .map(|(a, nome)| crate::teclas::descricao(nome, a.modo))
+        .collect::<Vec<_>>()
+        .join("  ·  ")
+}
+
+/// O `RwLock` do tap aberto neste processo. O `hotkey` guarda o tap para si
+/// (`mem::forget`), então o único jeito de alcançar as teclas de fora é por
+/// aqui — e é o que permite trocar o atalho sem reabrir o app.
+///
+/// Junto vão as opções que o callback usa (microfone, bipes, entrega): trocar
+/// de microfone pelo menu também não precisa reiniciar nada.
+static ATUAIS: Mutex<Option<(Atalhos, Runtime)>> = Mutex::new(None);
+
+fn guardar(atalhos: Atalhos, cfg: Runtime) {
+    *ATUAIS.lock().unwrap() = Some((atalhos, cfg));
+}
+
+/// O tap aberto, se houver.
+fn atuais() -> Option<(Atalhos, Runtime)> {
+    ATUAIS.lock().unwrap().clone()
+}
+
+/// Troca a tecla do atalho **sem** reiniciar o app: o menu já gravou o
+/// config e o estado; aqui só as teclas que o tap compara são refeitas.
+///
+/// Quem chama é a UI, no runloop principal; o callback do tap só lê. Devolve
+/// a descrição para o menu mostrar o par novo.
+pub fn trocar_teclas(cfg: &Config) -> Option<String> {
+    let (atalhos, atual) = atuais()?;
+    let novas = montar_atalhos(cfg).ok()?;
+    let descricao = descricao(cfg, &novas);
+    *atalhos.write().unwrap() = novas;
+    *atual.lock().unwrap() = cfg.clone();
+    Some(descricao)
 }
 
 /// Bits de `CGEventFlags` da família do modificador.
@@ -130,35 +218,18 @@ impl Estado {
 
 /// Abre o tap e o pendura no runloop do chamador (o do AppKit).
 pub fn abrir(cfg: Config, motor: whisper::Shared) -> Result<(), String> {
-    let mut atalhos: Vec<Atalho> = Vec::new();
-    atalhos.push(Atalho {
-        tecla: crate::teclas::resolver(&cfg.key)?,
-        modo: cfg.mode,
-    });
-    if !cfg.key2.trim().is_empty() {
-        let tecla2 = crate::teclas::resolver(&cfg.key2)?;
-        // Duas entradas para a mesma tecla so confundiriam: a segunda vence.
-        if atalhos
-            .iter()
-            .any(|a| a.tecla.keycode() == tecla2.keycode())
-        {
-            eprintln!("ditar: key2 igual a key; ignorando key2");
-        } else {
-            atalhos.push(Atalho {
-                tecla: tecla2,
-                modo: cfg.mode2,
-            });
-        }
-    }
-    let atalhos = Arc::new(atalhos);
+    let atalhos: Atalhos = Arc::new(RwLock::new(montar_atalhos(&cfg)?));
 
     let estado = Estado::novo();
-    let cfg = Arc::new(cfg);
+    let cfg: Runtime = Arc::new(Mutex::new(cfg));
     let porta = Arc::new(AtomicUsize::new(0));
 
     let estado_cb = estado.clonar();
     let atalhos_cb = atalhos.clone();
+    // Clonado duas vezes de proposito: um `Arc` vai para o callback e o outro
+    // fica guardado para o menu trocar a tecla depois.
     let cfg_cb = cfg.clone();
+    let cfg_guardado = cfg.clone();
     let motor_cb = motor.clone();
     let porta_cb = porta.clone();
 
@@ -224,9 +295,11 @@ pub fn abrir(cfg: Config, motor: whisper::Shared) -> Result<(), String> {
 
             let gravando = estado_cb.gravando.load(Ordering::SeqCst);
 
-            // 1) O evento e de algum atalho configurado?
+            // 1) O evento e de algum atalho configurado? A lista e relida a
+            // cada evento: o menu pode te-la trocado (sem reiniciar o app).
+            let atalhos = atalhos_cb.read().unwrap();
             let mut casou: Option<(Atalho, bool)> = None;
-            for atalho in atalhos_cb.iter() {
+            for atalho in atalhos.iter() {
                 let apertada = match (atalho.tecla, tipo) {
                     (Tecla::Modificador { keycode, bandeira: b }, CGEventType::FlagsChanged) => {
                         if kc == keycode {
@@ -265,12 +338,15 @@ pub fn abrir(cfg: Config, motor: whisper::Shared) -> Result<(), String> {
                 // significa que o modificador esta sendo usado como modificador
                 // (Option+letra para acento): cancela e nao cola nada.
                 if gravando && tipo as u32 == CGEventType::KeyDown as u32 {
+                    // Clona o que interessa antes de soltar o lock: o cancelamento
+                    // nao precisa dele.
+                    let cfg_aqui = cfg_cb.lock().unwrap().verbose;
                     let ativa = estado_cb.ativa.load(Ordering::SeqCst);
-                    let era_hold = atalhos_cb
+                    let era_hold = atalhos
                         .iter()
                         .any(|a| a.tecla.keycode() == ativa && a.modo == Mode::Hold);
                     if era_hold {
-                        if cfg_cb.verbose {
+                        if cfg_aqui {
                             eprintln!("ditar: cancelando (keycode {kc} durante a captura)");
                         }
                         estado_cb.cancelada.store(true, Ordering::SeqCst);
@@ -280,6 +356,11 @@ pub fn abrir(cfg: Config, motor: whisper::Shared) -> Result<(), String> {
             };
 
             // 3) Este evento deixa a captura ligada ou desligada?
+            // `Config` e clonado aqui (e nao lido dentro de `iniciar`) porque o
+            // lock do `RwLock` acima nao pode ficar preso enquanto o microfone
+            // abre — quem abrir o menu no meio nao pode travar no lock.
+            let cfg_aqui = cfg_cb.lock().unwrap().clone();
+            drop(atalhos);
             let ativa = estado_cb.ativa.load(Ordering::SeqCst);
             let alvo = if !gravando {
                 // Fechado so abre quando a tecla e apertada (soltar algo que
@@ -303,13 +384,13 @@ pub fn abrir(cfg: Config, motor: whisper::Shared) -> Result<(), String> {
             }
             if alvo {
                 if !unsafe { IsSecureEventInputEnabled() } {
-                    if let Err(e) = estado_cb.iniciar(&cfg_cb, atalho) {
+                    if let Err(e) = estado_cb.iniciar(&cfg_aqui, atalho) {
                         eprintln!("ditar: {e}");
                     }
                 }
             } else {
                 encerrar(
-                    cfg_cb.clone(),
+                    cfg_aqui,
                     estado_cb.gravando.clone(),
                     estado_cb.cancelada.clone(),
                     estado_cb.ativa.clone(),
@@ -341,20 +422,15 @@ pub fn abrir(cfg: Config, motor: whisper::Shared) -> Result<(), String> {
 
     // Descrição curta o bastante para caber num item de menu: o nome técnico
     // do config (`option_right`) não diz nada a quem está usando.
-    let nomes = std::iter::once(cfg.key.as_str()).chain(
-        (!cfg.key2.trim().is_empty()).then_some(cfg.key2.as_str()),
-    );
-    let descricao = atalhos
-        .iter()
-        .zip(nomes)
-        .map(|(a, nome)| crate::teclas::descricao(nome, a.modo))
-        .collect::<Vec<_>>()
-        .join("  ·  ");
+    let cfg = cfg.lock().unwrap().clone();
+    let descricao = descricao(&cfg, &atalhos.read().unwrap());
     if cfg.verbose {
         println!("ditar ouvindo: {descricao}");
     }
     crate::eventos::atalho(&descricao);
     crate::eventos::ocioso();
+    // Guarda as teclas para o menu poder trocá-las sem reabrir o tap.
+    guardar(atalhos.clone(), cfg_guardado);
     // O tap fica vivo no runloop; o guardiao abaixo só impede que ele seja
     // liberado ao sair desta função.
     std::mem::forget(tap);
@@ -363,7 +439,7 @@ pub fn abrir(cfg: Config, motor: whisper::Shared) -> Result<(), String> {
 
 /// Fecha o microfone e manda o resto para uma thread propria.
 fn encerrar(
-    cfg: Arc<Config>,
+    cfg: Config,
     gravando: Arc<AtomicBool>,
     cancelada: Arc<AtomicBool>,
     ativa: Arc<AtomicU16>,
@@ -454,4 +530,89 @@ pub fn tap_disponivel() -> bool {
         true
     })
     .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn cfg(key: &str, mode: Mode, key2: &str, mode2: Mode) -> Config {
+        Config {
+            key: key.to_string(),
+            mode,
+            key2: key2.to_string(),
+            mode2,
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn duas_teclas_viram_duas_entradas() {
+        let a = montar_atalhos(&cfg("option_right", Mode::Hold, "page_down", Mode::Toggle)).unwrap();
+        assert_eq!(a.len(), 2);
+        assert_eq!(a[0].tecla.keycode(), 0x3D);
+        assert_eq!(a[0].modo, Mode::Hold);
+        assert_eq!(a[1].tecla.keycode(), 0x79);
+        assert_eq!(a[1].modo, Mode::Toggle);
+    }
+
+    #[test]
+    fn segunda_tecla_vazia_fica_so_uma() {
+        let a = montar_atalhos(&cfg("option_right", Mode::Hold, "  ", Mode::Toggle)).unwrap();
+        assert_eq!(a.len(), 1);
+    }
+
+    #[test]
+    fn tecla_repetida_nao_duplica() {
+        let a = montar_atalhos(&cfg("option_right", Mode::Hold, "option_right", Mode::Toggle)).unwrap();
+        assert_eq!(a.len(), 1, "a segunda igual a primeira e ignorada");
+    }
+
+    #[test]
+    fn keycode_capturado_entra_como_tecla_comum() {
+        let a = montar_atalhos(&cfg("keycode:0x4A", Mode::Toggle, "", Mode::Toggle)).unwrap();
+        assert_eq!(a[0].tecla.keycode(), 0x4A);
+        assert!(!a[0].tecla.modificador());
+    }
+
+    #[test]
+    fn tecla_invalida_e_erro() {
+        assert!(montar_atalhos(&cfg("nao_existe", Mode::Hold, "", Mode::Toggle)).is_err());
+        assert!(montar_atalhos(&cfg("", Mode::Hold, "", Mode::Toggle)).is_err());
+    }
+
+    #[test]
+    fn descricao_mostra_tecla_e_modo() {
+        let c = cfg("option_right", Mode::Hold, "page_down", Mode::Toggle);
+        let a = montar_atalhos(&c).unwrap();
+        let d = descricao(&c, &a);
+        assert_eq!(d, "Option direita (segure)  ·  Page Down (aperte)");
+    }
+
+    /// O que o menu faz: trocar a tecla no tap aberto muda o que ele compara,
+    /// sem recriar nada. A UI e o callback rodam na mesma thread, entao o
+    /// teste pode escrever e ler direto.
+    #[test]
+    fn trocar_teclas_reflete_a_config_nova() {
+        let antes = cfg("option_right", Mode::Hold, "option_left", Mode::Toggle);
+        let atalhos: Atalhos = Arc::new(RwLock::new(montar_atalhos(&antes).unwrap()));
+        let runtime: Runtime = Arc::new(Mutex::new(antes));
+        guardar(atalhos.clone(), runtime.clone());
+
+        let depois = cfg("page_down", Mode::Toggle, "page_up", Mode::Toggle);
+        let d = trocar_teclas(&depois).expect("com tap registrado a troca funciona");
+        assert_eq!(d, "Page Down (aperte)  ·  Page Up (aperte)");
+
+        let lidos: Vec<u16> = atalhos.read().unwrap().iter().map(|a| a.tecla.keycode()).collect();
+        assert_eq!(lidos, vec![0x79, 0x74]);
+        assert_eq!(runtime.lock().unwrap().key, "page_down");
+    }
+
+    /// Sem tap aberto a troca nao explode: o menu pode ser clicado antes de o
+    /// atalho subir (ou depois de uma falha de permissao).
+    #[test]
+    fn trocar_sem_tap_nao_falha() {
+        *ATUAIS.lock().unwrap() = None;
+        assert!(trocar_teclas(&cfg("page_down", Mode::Toggle, "", Mode::Toggle)).is_none());
+    }
 }

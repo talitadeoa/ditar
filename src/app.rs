@@ -523,8 +523,10 @@ impl DelegadoMenu {
             self.avisar("Não consegui salvar o config", &e.to_string());
             return;
         }
-        self.ivars().estado.trocar_config(cfg);
-        crate::reconfigurar();
+        // Aplica no tap que já está aberto. Antes isto reiniciava o app (o
+        // tap não sabia trocar de tecla sem ser recriado) — cada clique no
+        // menu custava um relaunch e ~1 s recarregando o modelo.
+        crate::trocar(&cfg);
     }
 
     fn avisar(&self, titulo: &str, corpo: &str) {

@@ -130,25 +130,29 @@ pub fn tentar_de_novo(estado: &Arc<estado::Estado>) {
     }
 }
 
-/// Recarrega a config e reabre o atalho (o modelo continua carregado).
-pub fn reconfigurar() {
-    // Um pedido de "escolher tecla" em andamento morre com o atalho antigo:
-    // o tap novo não herda a captura, e o ícone ficaria pedindo uma tecla que
-    // ninguém mais escuta.
-    captura::cancelar();
-    eventos::ocioso();
-    let Some(estado) = estado::global() else {
-        return;
-    };
-    let novo = Config::load();
-    estado.trocar_config(novo);
-    if atalho_ativo() {
-        // Não há como remover o source de um tap já pendurado no runloop sem
-        // reiniciar; reabrir o app é o caminho honesto.
-        reiniciar();
-        return;
+/// Recarrega a config do disco, do jeito que "Reiniciar o ditado" faz, e
+/// aplica no tap já aberto.
+///
+/// O tap **não** é reaberto: o menu acabou de gravar a config; aqui as teclas
+/// que ele compara são refeitas no lugar e a troca vale na hora (antes, cada
+/// clique no menu custava um relaunch e ~1 s recarregando o modelo).
+///
+/// Microfone novo entra na próxima captura (o `Recorder` é aberto em
+/// `hotkey::iniciar`), então também não precisa reabrir nada.
+pub fn trocar(cfg: &Config) {
+    if let Some(estado) = estado::global() {
+        estado.trocar_config(cfg.clone());
     }
-    abrir_atalho(&estado);
+    if atalho_ativo() {
+        if let Some(descricao) = hotkey::trocar_teclas(cfg) {
+            eventos::atalho(&descricao);
+        }
+    } else if let Some(estado) = estado::global() {
+        // Sem tap aberto não há o que trocar: o próximo `abrir_atalho` já
+        // nasce com a config nova.
+        abrir_atalho(&estado);
+    }
+    eventos::ocioso();
 }
 
 /// Reabre o app (recarrega config e modelo).
