@@ -364,7 +364,7 @@ fn uso() {
          Opções:\n  \
          --model PATH     modelo ggml (padrão: ~/.local/share/ditar/models/ggml-base-q5_1.bin)\n  \
          --language pt    idioma (padrão: pt)\n  \
-         --key option_right|option_left|...  tecla principal\n  \
+         --key NOME       tecla principal (option_right, page_down, keycode:0x4A…)\n  \
          --hold | --toggle                   modo da tecla principal\n  \
          --key2 TECLA | --no-key2            segunda tecla\n  \
          --clipboard | --type | --no-paste   entrega do texto\n  \

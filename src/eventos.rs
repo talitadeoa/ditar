@@ -45,3 +45,11 @@ pub fn atalho(descricao: &str) {
         *e.atalho.lock().unwrap() = descricao.to_string();
     }
 }
+
+/// "Aperte a tecla…": `None` volta ao estado normal.
+pub fn captura(qual: Option<&str>) {
+    match qual {
+        Some(qual) => estado(Status::Escolhendo(qual.to_string())),
+        None => ocioso(),
+    }
+}

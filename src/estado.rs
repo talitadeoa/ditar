@@ -16,6 +16,8 @@ pub enum Status {
     Baixando(String),
     Erro(String),
     Parado,
+    /// Esperando a próxima tecla (menu → "Escolher tecla…").
+    Escolhendo(String),
 }
 
 impl Status {
@@ -28,6 +30,9 @@ impl Status {
             Status::Baixando(qual) => format!("Baixando {qual}…"),
             Status::Erro(e) => format!("Erro: {e}"),
             Status::Parado => "Parado".into(),
+            Status::Escolhendo(qual) => {
+                format!("Aperte a tecla para {qual} (Esc cancela)")
+            }
         }
     }
 
@@ -40,6 +45,7 @@ impl Status {
             Status::Iniciando => ("hourglass", "iniciando".into()),
             Status::Parado => ("mic.slash", "parado".into()),
             Status::Erro(e) => ("exclamationmark.triangle.fill", format!("erro: {e}")),
+            Status::Escolhendo(_) => ("keyboard", "escolhendo tecla".into()),
             Status::Pronto => ("mic", "pronto".into()),
         }
     }

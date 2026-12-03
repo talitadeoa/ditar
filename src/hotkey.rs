@@ -34,10 +34,11 @@ use core_graphics::event::{
 };
 
 use crate::audio;
+use crate::captura;
 use crate::config::{Config, Mode};
 use crate::paste;
+use crate::teclas::{Bandeira, Tecla};
 use crate::whisper;
-
 /// `kCGEventKeyCode` no `CGEventField`.
 const CAMPO_KEYCODE: u32 = 9;
 /// `kCGEventSourceUserData` no `CGEventField`.
@@ -58,68 +59,15 @@ extern "C" {
 /// Um push-to-talk em andamento. `None` = microfone fechado.
 type Sessao = Arc<Mutex<Option<audio::Recorder>>>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tecla {
-    /// Modificador: chega em `FlagsChanged`.
-    Modificador {
-        keycode: u16,
-        bandeira: CGEventFlags,
-    },
-    /// Tecla comum: chega em `KeyDown`/`KeyUp`.
-    Comum(u16),
-}
-
-impl Tecla {
-    fn keycode(&self) -> u16 {
-        match self {
-            Tecla::Modificador { keycode, .. } => *keycode,
-            Tecla::Comum(keycode) => *keycode,
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 struct Atalho {
     tecla: Tecla,
     modo: Mode,
 }
 
-fn resolver(nome: &str) -> Result<Tecla, String> {
-    let tecla = match nome {
-        "option_right" => Tecla::Modificador {
-            keycode: 0x3D,
-            bandeira: CGEventFlags::CGEventFlagAlternate,
-        },
-        "option_left" => Tecla::Modificador {
-            keycode: 0x3A,
-            bandeira: CGEventFlags::CGEventFlagAlternate,
-        },
-        "cmd_right" => Tecla::Modificador {
-            keycode: 0x36,
-            bandeira: CGEventFlags::CGEventFlagCommand,
-        },
-        "ctrl_right" => Tecla::Modificador {
-            keycode: 0x3E,
-            bandeira: CGEventFlags::CGEventFlagControl,
-        },
-        "fn" => Tecla::Modificador {
-            keycode: 0x3F,
-            bandeira: CGEventFlags::CGEventFlagSecondaryFn,
-        },
-        "f5" => Tecla::Comum(0x60),
-        "f6" => Tecla::Comum(0x61),
-        "f8" => Tecla::Comum(0x64),
-        "f13" => Tecla::Comum(0x69),
-        "f14" => Tecla::Comum(0x6B),
-        "" | "desligada" => return Err("tecla desligada".to_string()),
-        outro => {
-            return Err(format!(
-                "tecla desconhecida: {outro} (aceitas: {})",
-                crate::teclas::NOMES.join(", ")
-            ))
-        }
-    };
-    Ok(tecla)
+/// Bits de `CGEventFlags` da família do modificador.
+fn bandeira(bandeira: Bandeira) -> CGEventFlags {
+    CGEventFlags::from_bits_truncate(bandeira.bits())
 }
 
 struct Estado {
@@ -157,7 +105,7 @@ impl Estado {
                     println!(
                         "ditar: gravando via {} — {} em {:?}",
                         rec.descricao(),
-                        cfg.key_para(atalho.tecla.keycode()).unwrap_or("?"),
+                        cfg.key_para(atalho.tecla.keycode()),
                         atalho.modo
                     );
                 }
@@ -184,11 +132,11 @@ impl Estado {
 pub fn abrir(cfg: Config, motor: whisper::Shared) -> Result<(), String> {
     let mut atalhos: Vec<Atalho> = Vec::new();
     atalhos.push(Atalho {
-        tecla: resolver(&cfg.key)?,
+        tecla: crate::teclas::resolver(&cfg.key)?,
         modo: cfg.mode,
     });
     if !cfg.key2.trim().is_empty() {
-        let tecla2 = resolver(&cfg.key2)?;
+        let tecla2 = crate::teclas::resolver(&cfg.key2)?;
         // Duas entradas para a mesma tecla so confundiriam: a segunda vence.
         if atalhos
             .iter()
@@ -243,24 +191,61 @@ pub fn abrir(cfg: Config, motor: whisper::Shared) -> Result<(), String> {
                 return CallbackResult::Keep;
             }
             let kc = evento.get_integer_value_field(CAMPO_KEYCODE) as u16;
+
+            // "Escolher tecla" no menu: a proxima tecla apertada e a resposta.
+            // O evento e descartado (Drop) — quem escolhe Page Down para ditar
+            // nao quer rolar a pagina junto. Esc cancela, porque escolher Esc
+            // como atalho e mais engano do que intencao.
+            // `FlagsChanged` conta: metade dos atalhos bons e modificador, e
+            // eles nunca chegam como `KeyDown`.
+            //
+            // O *soltar* da tecla capturada tambem e descartado: o apertar ja
+            // foi engolido, entao deixar o soltar passar entregaria ao app em
+            // foco uma tecla solta que ele nunca viu apertar (modificador fica
+            // travado, letra pode nao repetir).
+            if matches!(
+                tipo,
+                CGEventType::KeyUp | CGEventType::FlagsChanged
+            ) && captura::soltar(kc)
+            {
+                return CallbackResult::Drop;
+            }
+            if matches!(tipo, CGEventType::KeyDown | CGEventType::FlagsChanged)
+                && captura::ativo().is_some()
+            {
+                if kc == 0x35 {
+                    captura::cancelar();
+                    crate::eventos::captura(None);
+                } else {
+                    captura::entregar(kc);
+                }
+                return CallbackResult::Drop;
+            }
+
             let gravando = estado_cb.gravando.load(Ordering::SeqCst);
 
             // 1) O evento e de algum atalho configurado?
             let mut casou: Option<(Atalho, bool)> = None;
             for atalho in atalhos_cb.iter() {
                 let apertada = match (atalho.tecla, tipo) {
-                    (Tecla::Modificador { keycode, bandeira }, CGEventType::FlagsChanged) => {
+                    (Tecla::Modificador { keycode, bandeira: b }, CGEventType::FlagsChanged) => {
                         if kc == keycode {
-                            Some(evento.get_flags().contains(bandeira))
+                            // Caps Lock inverte a bandeira em vez de seguir o
+                            // dedo: a primeira vez liga, a segunda desliga.
+                            if b == Bandeira::AlphaShift {
+                                Some(true)
+                            } else {
+                                Some(evento.get_flags().contains(bandeira(b)))
+                            }
                         } else {
                             None
                         }
                     }
-                    (Tecla::Comum(keycode), CGEventType::KeyDown) => {
+                    (Tecla::Comum { keycode }, CGEventType::KeyDown) => {
                         (kc == keycode).then_some(true)
                     }
                     // Toggle so reage ao apertar: soltar nao interessa.
-                    (Tecla::Comum(keycode), CGEventType::KeyUp) => {
+                    (Tecla::Comum { keycode }, CGEventType::KeyUp) => {
                         if kc == keycode && atalho.modo == Mode::Hold {
                             Some(false)
                         } else {
@@ -356,11 +341,13 @@ pub fn abrir(cfg: Config, motor: whisper::Shared) -> Result<(), String> {
 
     // Descrição curta o bastante para caber num item de menu: o nome técnico
     // do config (`option_right`) não diz nada a quem está usando.
+    let nomes = std::iter::once(cfg.key.as_str()).chain(
+        (!cfg.key2.trim().is_empty()).then_some(cfg.key2.as_str()),
+    );
     let descricao = atalhos
         .iter()
-        .map(|a| {
-            crate::teclas::descricao(cfg.key_para(a.tecla.keycode()).unwrap_or("?"), a.modo)
-        })
+        .zip(nomes)
+        .map(|(a, nome)| crate::teclas::descricao(nome, a.modo))
         .collect::<Vec<_>>()
         .join("  ·  ");
     if cfg.verbose {

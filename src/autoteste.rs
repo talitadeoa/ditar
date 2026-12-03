@@ -1,18 +1,22 @@
 //! Autoteste do atalho: posta a tecla configurada como se fosse o usuário.
 //!
-//! O daemon escuta o teclado por um `CGEventTap`. Para testar o caminho
+//! O tap escuta o teclado por um `CGEventTap`. Para testar o caminho
 //! inteiro (tap → microfone → Whisper → colagem) sem depender de dedo humano,
 //! este módulo posta os mesmos eventos que o macOS entregaria. Quem posta é o
 //! próprio Ditar, então não há permissão nova envolvida — e o evento **não**
 //! leva `MARCA_DITAR`, senão o tap o descartaria como se fosse a colagem.
 //!
+//! Qualquer tecla da tabela (`teclas::CONHECIDAS`) serve, inclusive uma
+//! capturada com `keycode:0xNN`: a tecla comum é só `KeyDown`/`KeyUp`.
+//!
 //! Uso: `ditar --testar [segundos]` com o app já aberto.
 
-use core_graphics::event::{CGEvent, CGEventFlags};
+use core_graphics::event::CGEvent;
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use foreign_types::ForeignType;
 
 use crate::config::{Config, Mode};
+use crate::teclas::Tecla;
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
@@ -35,24 +39,25 @@ pub fn simular_atalho(cfg: &Config, segundos: f64) -> Result<(), String> {
     } else {
         cfg.key.as_str()
     };
-    let (keycode, bandeira) = tabela(nome)?;
+    let (tecla, bandeira) = tabela(nome)?;
 
     let apertar = |ligado: bool| -> Result<(), String> {
         let evento = CGEvent::new_keyboard_event(
             CGEventSource::new(CGEventSourceStateID::HIDSystemState)
                 .map_err(|_| "não foi possível criar o CGEventSource".to_string())?,
-            keycode,
+            tecla.keycode(),
             ligado,
         )
         .map_err(|_| "falha ao criar evento de teclado".to_string())?;
         let bruto = evento.as_ptr() as *mut std::ffi::c_void;
         unsafe {
-            if let Some(bandeira) = bandeira {
+            if let Tecla::Modificador { .. } = tecla {
                 // Modificador chega no tap como `FlagsChanged`, com a bandeira
                 // ligada (apertar) ou desligada (soltar).
+                let bits = bandeira.unwrap_or(0);
                 CGEventSetType(bruto, FLAGS_CHANGED);
-                CGEventSetIntegerValueField(bruto, CAMPO_KEYCODE, keycode as i64);
-                CGEventSetFlags(bruto, if ligado { bandeira } else { 0 });
+                CGEventSetIntegerValueField(bruto, CAMPO_KEYCODE, tecla.keycode() as i64);
+                CGEventSetFlags(bruto, if ligado { bits } else { 0 });
             }
             CGEventPost(HID_TAP, bruto);
         }
@@ -78,19 +83,14 @@ pub fn simular_atalho(cfg: &Config, segundos: f64) -> Result<(), String> {
     Ok(())
 }
 
-fn tabela(nome: &str) -> Result<(u16, Option<u64>), String> {
-    let tecla = match nome {
-        "option_right" => (0x3D, Some(CGEventFlags::CGEventFlagAlternate.bits())),
-        "option_left" => (0x3A, Some(CGEventFlags::CGEventFlagAlternate.bits())),
-        "cmd_right" => (0x36, Some(CGEventFlags::CGEventFlagCommand.bits())),
-        "ctrl_right" => (0x3E, Some(CGEventFlags::CGEventFlagControl.bits())),
-        "fn" => (0x3F, Some(CGEventFlags::CGEventFlagSecondaryFn.bits())),
-        "f5" => (0x60, None),
-        "f6" => (0x61, None),
-        "f8" => (0x64, None),
-        "f13" => (0x69, None),
-        "f14" => (0x6B, None),
-        outro => return Err(format!("tecla sem autoteste: {outro}")),
+fn tabela(nome: &str) -> Result<(Tecla, Option<u64>), String> {
+    let tecla = crate::teclas::resolver(nome)
+        .map_err(|e| format!("tecla sem autoteste: {e}"))?;
+    let bandeira = match tecla {
+        Tecla::Modificador { bandeira: b, .. } => Some(b.bits()),
+        // Caps Lock só sai como `FlagsChanged`; as outras teclas comuns são
+        // `KeyDown`/`KeyUp` como qualquer letra.
+        Tecla::Comum { .. } => None,
     };
-    Ok(tecla)
+    Ok((tecla, bandeira))
 }

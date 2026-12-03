@@ -9,6 +9,7 @@
 pub mod app;
 pub mod audio;
 pub mod autoteste;
+pub mod captura;
 pub mod config;
 pub mod diagnostico;
 pub mod estado;
@@ -131,6 +132,11 @@ pub fn tentar_de_novo(estado: &Arc<estado::Estado>) {
 
 /// Recarrega a config e reabre o atalho (o modelo continua carregado).
 pub fn reconfigurar() {
+    // Um pedido de "escolher tecla" em andamento morre com o atalho antigo:
+    // o tap novo não herda a captura, e o ícone ficaria pedindo uma tecla que
+    // ninguém mais escuta.
+    captura::cancelar();
+    eventos::ocioso();
     let Some(estado) = estado::global() else {
         return;
     };

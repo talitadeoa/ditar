@@ -52,6 +52,7 @@ macOS continua vendo o mesmo Ditar.
 | Ditar uma frase | segure **Option direita**, fale, solte |
 | Ditar um texto longo | aperte **Option esquerda**, fale, aperte de novo |
 | Trocar a tecla / o modo | menu do ícone → **Tecla do ditado** / **Modo da tecla** |
+| Usar **qualquer** tecla | menu → **Tecla do ditado** → **Escolher tecla…** e aperte a tecla |
 | Trocar o microfone | menu do ícone → **Microfone** (padrão = o do sistema) |
 | Desligar a segunda tecla | menu → **Segunda tecla** → desligada |
 | Copiar o último texto | menu → **Copiar último** |
@@ -62,6 +63,22 @@ O par padrão é Option direita em **hold** + Option esquerda em **toggle**. A
 direita continua servindo de modificador: se outra tecla for pressionada
 durante a captura, o ditado é cancelado — então `Option+e` para acento continua
 funcionando. Em teclado externo, F13/F14 são melhores (não são modificador).
+
+### Escolher tecla pelo menu (sem editar config)
+
+**Tecla do ditado → Escolher tecla…** (e o mesmo na **Segunda tecla**): o menu
+fecha, o ícone vira um teclado e a **próxima tecla apertada** vira o atalho.
+Esc cancela. A tecla é descartada — escolher Page Down para ditar não rola a
+página a cada frase — e o modo é ajustado sozinho: modificador vira `hold`,
+tecla comum vira `toggle`.
+
+Teclas fora da lista curta viram `keycode:0xNN` no config, então funciona para
+o teclado inteiro. Se a tecla escreve um caractere (A, espaço, Delete), o app
+avisa: o ditado vai disparar junto com a digitação. As boas são as que não
+escrevem nada: **Page Up, Page Down**, Home, End, F13–F20.
+
+> Precisa do **Monitoramento de Entrada** liberado: é o mesmo event tap do
+> atalho que lê a tecla. Sem ele o menu avisa em vez de ficar esperando.
 
 ## Linha de comando
 
@@ -94,7 +111,7 @@ os comentários.
 model     = "~/.local/share/ditar/models/ggml-base-q5_1.bin"
 language  = "pt"
 threads   = 4
-key       = "option_right"   # option_left | cmd_right | ctrl_right | fn | f5 | f6 | f8 | f13 | f14
+key       = "option_right"   # qualquer nome abaixo, ou keycode:0xNN
 mode      = "hold"           # hold (segura) | toggle (aperta)
 key2      = "option_left"    # "" desliga
 mode2     = "toggle"
@@ -170,5 +187,6 @@ whisper.cpp — de ~11 s para ~1,5 s na mesma frase.
 | `src/permissoes.rs` | preflight e pedido sequencial das três permissões |
 | `src/instalar.rs` | início no login (`SMAppService`) |
 | `src/diagnostico.rs` | itens do `--check` |
-| `src/teclas.rs` | lista única de teclas (config, menu, autoteste) |
+| `src/teclas.rs` | tabela única de teclas (menu, config, autoteste) |
+| `src/captura.rs` | "Escolher tecla…": a próxima tecla apertada vira o atalho |
 | `src/autoteste.rs` | `--testar`: simula o atalho |

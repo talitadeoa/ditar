@@ -149,6 +149,19 @@ impl Config {
         if let Some(v) = get("key").or_else(|| get("tecla")) {
             cfg.key = v;
         }
+        // Tecla que não existe (config editado à mão, `keycode:` com dígito
+        // errado) não pode deixar o app sem atalho nem o `hotkey` sem saber o
+        // que fazer: cai para o padrão e avisa, em vez de falhar em silêncio.
+        if !crate::teclas::valida(&cfg.key) {
+            eprintln!(
+                "ditar: tecla inválida no config ({}); usando option_right.\n\
+                 aceitas: {} ou keycode:0xNN",
+                cfg.key,
+                crate::teclas::nomes().join(", ")
+            );
+            cfg.key = "option_right".to_string();
+            cfg.mode = Mode::Hold;
+        }
         if let Some(v) = get("mode").or_else(|| get("modo")) {
             cfg.mode = ler_modo(&v);
         }
@@ -156,14 +169,22 @@ impl Config {
         if let Some(v) = get("key2").or_else(|| get("tecla2")) {
             cfg.key2 = v;
         }
+        if !cfg.key2.trim().is_empty() && !crate::teclas::valida(&cfg.key2) {
+            eprintln!(
+                "ditar: segunda tecla inválida no config ({}); desligando a segunda tecla",
+                cfg.key2
+            );
+            cfg.key2.clear();
+        }
         if let Some(v) = get("mode2").or_else(|| get("modo2")) {
             cfg.mode2 = ler_modo(&v);
         } else if valores.contains_key("key2") && !cfg.key2.trim().is_empty() {
             // `key2` definida sem `mode2`: tecla comum nao tem "soltar" util,
             // entao o padrao dela e toggle; modificador segue hold.
-            cfg.mode2 = match cfg.key2.as_str() {
-                "option_right" | "option_left" | "cmd_right" | "ctrl_right" | "fn" => Mode::Hold,
-                _ => Mode::Toggle,
+            cfg.mode2 = if crate::teclas::modificador(&cfg.key2) {
+                Mode::Hold
+            } else {
+                Mode::Toggle
             };
         }
         if let Some(v) = get("paste") {
@@ -195,9 +216,9 @@ impl Config {
         cfg
     }
 
-    /// Nome da tecla a partir do keycode (para a linha de status do daemon).
-    pub fn key_para(&self, keycode: u16) -> Option<&'static str> {
-        crate::teclas::nome(keycode)
+    /// Nome da tecla a partir do keycode (linha de status do daemon).
+    pub fn key_para(&self, keycode: u16) -> String {
+        crate::teclas::nome_de(keycode)
     }
 
     /// Grava `chave = valor`, mantendo comentários e as outras linhas.
@@ -355,7 +376,10 @@ fn exemplo_texto(modelo: &std::path::Path) -> String {
 modelo_ou_model = "{}"
 
 # Tecla principal: option_right | option_left | cmd_right | ctrl_right | fn |
-#                  f5 | f6 | f8 | f13 | f14
+# shift_left | caps_lock | f5 | f6 | f8 | f13 | f14 | page_down | page_up |
+# home | end | escape — ou keycode:0x4A, para o teclado inteiro.
+# O menu (Tecla do ditado > Escolher tecla…) grava qualquer uma sem você editar
+# nada: clique e aperte a tecla.
 key       = "option_right"
 # hold = segura enquanto fala (padrão); toggle = aperta para começar/parar
 mode      = "hold"

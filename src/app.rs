@@ -24,6 +24,7 @@ use objc2_foundation::{
     MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSTimer, NSString,
 };
 
+use crate::captura::{self, Alvo as CapturaAlvo};
 use crate::config::{Config, Mode, PasteMode};
 use crate::estado::Estado;
 
@@ -86,6 +87,21 @@ define_class!(
         #[unsafe(method(tick:))]
         fn tick(&self, _t: Option<&AnyObject>) {
             self.atualizar_icone();
+            // Tecla escolhida no menu: o tap guardou o keycode, aqui ele vira
+            // config. Fica no timer porque o callback do tap não pode fazer
+            // I/O (bloquear ali faz o macOS desativar o tap).
+            if let Some((alvo, keycode)) = captura::pegar() {
+                if let Some(delegado) = self.ivars().delegado_menu.borrow().clone() {
+                    delegado.aplicar_captura(alvo, keycode);
+                }
+                crate::eventos::ocioso();
+            } else if captura::ativo().is_none() {
+                // Pedido expirou (ou foi cancelado com Esc): sai do estado
+                // "aperte a tecla" sem deixar o ícone mentindo.
+                if matches!(self.ivars().estado.status(), crate::estado::Status::Escolhendo(_)) {
+                    crate::eventos::ocioso();
+                }
+            }
             // O usuário libera permissões em Ajustes enquanto o app roda:
             // aqui é onde o atalho ganha a segunda chance, sem reabrir nada.
             crate::tentar_de_novo(&self.ivars().estado);
@@ -259,8 +275,41 @@ define_class!(
                 .map(|s| s.to_string())
                 .unwrap_or_default();
             let mut cfg = self.ivars().estado.config();
-            cfg.key = nome;
+            cfg.key = nome.clone();
+            // Modificador em hold (é o que a mão espera); tecla comum em
+            // toggle, porque apertar e soltar uma letra a cada frase cansa.
+            cfg.mode = if crate::teclas::modificador(&nome) {
+                Mode::Hold
+            } else {
+                Mode::Toggle
+            };
             self.aplicar(cfg);
+        }
+
+        /// "Escolher tecla…": a próxima tecla apertada vira o atalho. Quem
+        /// escuta é o event tap do daemon; o resultado sai no `tick`.
+        #[unsafe(method(capturarTecla:))]
+        fn capturar_tecla(&self, remetente: Option<&AnyObject>) {
+            let alvo = remetente
+                .and_then(|o| o.downcast_ref::<NSMenuItem>())
+                .and_then(|i| i.representedObject())
+                .and_then(|o| o.downcast_ref::<NSString>().map(|s| s.to_string()))
+                .unwrap_or_else(|| "principal".to_string());
+            let (alvo, rotulo) = match alvo.as_str() {
+                "segunda" => (CapturaAlvo::Segunda, "a segunda tecla"),
+                _ => (CapturaAlvo::Principal, "a tecla do ditado"),
+            };
+            if !crate::atalho_ativo() {
+                self.avisar(
+                    "O atalho não está ativo",
+                    "Sem o Monitoramento de Entrada liberado não há como ler a tecla.\n\n\
+                     Libere em Ajustes > Privacidade e Segurança > Monitoramento de Entrada \
+                     e clique em Ditar > Reiniciar o ditado.",
+                );
+                return;
+            }
+            crate::captura::pedir(alvo);
+            crate::eventos::captura(Some(rotulo));
         }
 
         #[unsafe(method(escolherModo:))]
@@ -412,6 +461,55 @@ define_class!(
 );
 
 impl DelegadoMenu {
+    /// Tecla capturada pelo tap: grava `key`/`key2` e avisa quando a
+    /// escolha vai brigar com a digitação.
+    fn aplicar_captura(&self, alvo: CapturaAlvo, keycode: u16) {
+        let nome = crate::teclas::nome_de(keycode);
+        let rotulo = crate::teclas::rotulo(&nome);
+        let mut cfg = self.ivars().estado.config();
+        let comum = !crate::teclas::modificador(&nome);
+        match alvo {
+            CapturaAlvo::Principal => {
+                // A tecla antiga virava um atalho fantasma ao ser capturada
+                // como a segunda: mantém a config coerente.
+                if cfg.key2 == nome {
+                    cfg.key2.clear();
+                }
+                cfg.key = nome.clone();
+                cfg.mode = if comum { Mode::Toggle } else { Mode::Hold };
+            }
+            CapturaAlvo::Segunda => {
+                if cfg.key == nome {
+                    // Mesma tecla nas duas pontas não tem o que fazer: a
+                    // captura na segunda desliga a segunda em vez de criar
+                    // um atalho duplicado.
+                    cfg.key2.clear();
+                    self.aplicar(cfg);
+                    self.avisar(
+                        "Essa já é a tecla do ditado",
+                        &format!(
+                            "{rotulo} já é a tecla principal; a segunda tecla ficou desligada."
+                        ),
+                    );
+                    return;
+                }
+                cfg.key2 = nome.clone();
+                cfg.mode2 = if comum { Mode::Toggle } else { Mode::Hold };
+            }
+        }
+        self.aplicar(cfg);
+        if comum && crate::teclas::digitavel(&nome) {
+            self.avisar(
+                &format!("Atalho salvo: {rotulo}"),
+                &format!(
+                    "Cuidado: {rotulo} escreve um caractere quando apertada, então o ditado \
+                     vai disparar junto com a digitação. Teclas que não escrevem nada \
+                     (Page Up, Page Down, F13…) são melhores como atalho."
+                ),
+            );
+        }
+    }
+
     fn novo(mtm: MainThreadMarker, estado: Arc<Estado>) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(IvarsMenu {
             estado,
@@ -467,14 +565,26 @@ impl DelegadoMenu {
 
         // 2) Atalho
         let submenu_tecla = NSMenu::new(mtm);
-        let atual = if cfg.key.is_empty() {
+        let atual = if cfg.key.trim().is_empty() {
             "option_right"
         } else {
-            &cfg.key
+            cfg.key.as_str()
         };
-        for nome in crate::teclas::NOMES.iter().filter(|n| **n != "desligada") {
-            let entrada = item_com_valor(&mtm, crate::teclas::legivel(nome), nome);
-            entrada.setState(if *nome == atual {
+        // A tecla atual que não está na lista curta (capturada do teclado) é
+        // mostrada no topo, marcada: senão o submenu pareceria não ter escolha
+        // nenhuma feita.
+        let conhecida = crate::teclas::no_menu().any(|t| t.nome == atual);
+        if !conhecida {
+            let entrada = item_com_valor(&mtm, &crate::teclas::rotulo(atual), atual);
+            entrada.setState(NSControlStateValueOn);
+            unsafe { entrada.setTarget(Some(self)); };
+            unsafe { entrada.setAction(Some(sel!(escolherTecla:))); };
+            submenu_tecla.addItem(&entrada);
+            submenu_tecla.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+        for tecla in crate::teclas::no_menu() {
+            let entrada = item_com_valor(&mtm, tecla.rotulo, tecla.nome);
+            entrada.setState(if tecla.nome == atual {
                 NSControlStateValueOn
             } else {
                 NSControlStateValueOff
@@ -483,7 +593,12 @@ impl DelegadoMenu {
             unsafe { entrada.setAction(Some(sel!(escolherTecla:))); };
             submenu_tecla.addItem(&entrada);
         }
-        let item_tecla = item(&mtm, "Tecla do ditado", None);
+        submenu_tecla.addItem(&NSMenuItem::separatorItem(mtm));
+        let capturar = item_com_valor(&mtm, "Escolher tecla…", "principal");
+        unsafe { capturar.setTarget(Some(self)); };
+        unsafe { capturar.setAction(Some(sel!(capturarTecla:))); };
+        submenu_tecla.addItem(&capturar);
+        let item_tecla = item(&mtm, &format!("Tecla do ditado: {}", crate::teclas::rotulo(atual)), None);
         item_tecla.setSubmenu(Some(&submenu_tecla));
         menu.addItem(&item_tecla);
 
@@ -507,14 +622,32 @@ impl DelegadoMenu {
         menu.addItem(&item_modo);
 
         let submenu_segunda = NSMenu::new(mtm);
-        for nome in crate::teclas::NOMES {
-            let entrada = item_com_valor(&mtm, crate::teclas::legivel(nome), nome);
-            let atual2 = if cfg.key2.is_empty() {
-                "desligada"
-            } else {
-                cfg.key2.as_str()
-            };
-            entrada.setState(if *nome == atual2 {
+        let atual2 = if cfg.key2.trim().is_empty() {
+            "desligada"
+        } else {
+            cfg.key2.as_str()
+        };
+        let desligada = item_com_valor(&mtm, "Desligada", "desligada");
+        desligada.setState(if atual2 == "desligada" {
+            NSControlStateValueOn
+        } else {
+            NSControlStateValueOff
+        });
+        unsafe { desligada.setTarget(Some(self)); };
+        unsafe { desligada.setAction(Some(sel!(escolherSegunda:))); };
+        submenu_segunda.addItem(&desligada);
+        submenu_segunda.addItem(&NSMenuItem::separatorItem(mtm));
+        if !crate::teclas::no_menu().any(|t| t.nome == atual2) {
+            let entrada = item_com_valor(&mtm, &crate::teclas::rotulo(atual2), atual2);
+            entrada.setState(NSControlStateValueOn);
+            unsafe { entrada.setTarget(Some(self)); };
+            unsafe { entrada.setAction(Some(sel!(escolherSegunda:))); };
+            submenu_segunda.addItem(&entrada);
+            submenu_segunda.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+        for tecla in crate::teclas::no_menu() {
+            let entrada = item_com_valor(&mtm, tecla.rotulo, tecla.nome);
+            entrada.setState(if tecla.nome == atual2 {
                 NSControlStateValueOn
             } else {
                 NSControlStateValueOff
@@ -523,7 +656,16 @@ impl DelegadoMenu {
             unsafe { entrada.setAction(Some(sel!(escolherSegunda:))); };
             submenu_segunda.addItem(&entrada);
         }
-        let item_segunda = item(&mtm, "Segunda tecla", None);
+        submenu_segunda.addItem(&NSMenuItem::separatorItem(mtm));
+        let capturar2 = item_com_valor(&mtm, "Escolher tecla…", "segunda");
+        unsafe { capturar2.setTarget(Some(self)); };
+        unsafe { capturar2.setAction(Some(sel!(capturarTecla:))); };
+        submenu_segunda.addItem(&capturar2);
+        let item_segunda = item(
+            &mtm,
+            &format!("Segunda tecla: {}", crate::teclas::rotulo(atual2)),
+            None,
+        );
         item_segunda.setSubmenu(Some(&submenu_segunda));
         menu.addItem(&item_segunda);
 
